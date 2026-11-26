@@ -1,0 +1,1761 @@
+---
+output:
+  html_document:
+    theme: null
+    highlight: null
+    mathjax: null
+    self_contained: true
+pagetitle: "convergEU · Indicator fiche"
+params:
+      dataNow: !r Sys.Date()
+      workingDF: 'emp_20_64_MS'
+      time_0: 2008
+      time_t: 2018
+      timeName: 'time'
+      indiType: 'highBest'
+      indicaT: 'Employment rate 20-64 years old 2008-2018'
+      seleMeasure: 'all'
+      seleAggre: 'EU27_2020'
+      x_angle: 45
+      data_res_download: FALSE
+      auth: 'Eurofound'
+      outFile: "test_indica-fi-redesign"
+      outDir: "."
+      pdf_out: FALSE
+      workTB: !r convergEU::emp_20_64_MS
+      memStates: 'quintiles_2026'
+---
+
+<!--
+  convergEU - redesigned indicator fiche (indica_fi_5_2026.Rmd)
+
+  * Same params as indica_fi_3.Rmd, so it can be rendered by go_indica_fi()
+    or directly with rmarkdown::render("indica_fi_5_2026.Rmd", params = list(...)).
+  * All numbers are computed with convergEU; charts are drawn client-side with
+    Chart.js from data serialised to JSON (no child Rmd files, no webshot/leaflet).
+  * Narrative boxes are generated from the results (descriptive only, no causal
+    claims). Edit the narr_* strings in the 'narratives' chunk to change the wording.
+  * Self-contained output: Chart.js is written inline, images are data URIs, fonts
+    fall back to system fonts. The file can be moved or emailed and works offline.
+    Chart.js and map boundaries are looked up in this order: package inst/extdata,
+    the folder of this Rmd, the user cache (tools::R_user_dir("convergEU","cache")),
+    then downloaded once and cached. See make_fiche_assets.R to bundle them.
+  * Maps: ggplot2 + sf, made interactive with ggiraph when installed (static PNG
+    otherwise). Works for NUTS0 (2-letter codes) and NUTS2 (4-letter codes);
+    NUTS2 boundaries follow memStates ('NUTS2_2021' or 'NUTS2_2024').
+-->
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, dev="cairo_pdf")
+
+library(convergEU)
+library(dplyr)
+library(tidyr)
+library(jsonlite)
+library(htmltools)
+library(stats)
+#' @importFrom stats ave
+
+# ---------- small helpers ---------------------------------------------------
+emit <- function(...) knitr::asis_output(htmltools::htmlPreserve(paste0(..., collapse = "")))
+esc  <- function(x) htmltools::htmlEscape(as.character(x))
+fmt  <- function(x, d = 2) formatC(as.numeric(x), format = "f", digits = d, big.mark = ",")
+sgn  <- function(x, d = 2) {
+  x <- as.numeric(x)
+  paste0(ifelse(x > 0, "+", ifelse(x < 0, "-", "")), fmt(abs(x), d))
+}
+fmt_date <- function(x) tryCatch(format(as.Date(x), "%d %B %Y"), error = function(e) as.character(x))
+cap1 <- function(x) paste0(toupper(substr(x, 1, 1)), substr(x, 2, nchar(x)))
+lst  <- function(x, max_n = 6) {          # "AT, BE and 3 others"
+  x <- sort(x)
+  if (length(x) == 0) return("none")
+  if (length(x) <= max_n) return(paste(x, collapse = ", "))
+  paste0(paste(x[1:max_n], collapse = ", "), " and ", length(x) - max_n, " others")
+}
+
+# class -> colour helpers used in the HTML
+cls_of <- function(label) {
+  l <- tolower(label)
+  if (grepl("diverg", l) || grepl("downward", l)) return("div")
+  if (grepl("converg", l) || grepl("upward", l))  return("conv")
+  "mixed"
+}
+dot <- function(cl) switch(cl, conv = "var(--conv)", div = "var(--div)", "#856404")
+
+result_item <- function(key, val, cl = "mixed", colour_val = FALSE) {
+  paste0('<div class="result-item"><div class="result-dot" style="background:', dot(cl),
+         '"></div><div class="result-key">', esc(key), '</div><div class="result-val"',
+         if (colour_val) paste0(' style="color:', dot(cl), '"') else "",
+         '>', val, '</div></div>')
+}
+narrative <- function(txt) {
+  paste0('<div class="narrative"><div class="narrative-label">Interpretation</div><p>',
+         txt, '</p></div>')
+}
+section_open <- function(num, title, intro) {
+  paste0('<div class="section"><div class="section-header"><span class="section-num">',
+         sprintf("%02d", num), '</span><h2 class="section-title">', esc(title),
+         '</h2></div><p class="intro">', intro, '</p>')
+}
+
+# quintiles with tie handling (as in indica_fi_3.Rmd)
+quintile_ties <- function(x, n = 5, tie_rule = min) {
+  g <- dplyr::ntile(x, n)
+  ok <- !is.na(x)
+  g[ok] <- stats::ave(g[ok], x[ok], FUN = tie_rule)
+  g
+}
+tie_rule_fiche <- if (params$indiType == "highBest") min else max
+
+# dispersion functions used by upDo_CoDi() (looked up by name via get())
+assign("sd_enne", function(v) { n <- length(v); stats::sd(v) * sqrt((n - 1) / n) },
+       envir = .GlobalEnv)
+assign("CV_enne", function(v) 100 * sd_enne(v) / mean(v), envir = .GlobalEnv)
+
+policy_target<-ifelse(params$indiType =="highBest", "maximisation direction", "minimisation direction")
+dataset_name <- if (is.null(params$workingDF) || is.na(params$workingDF) || !nzchar(params$workingDF)) {
+  "data supplied directly (workTB)"
+} else {
+  as.character(params$workingDF)
+}
+
+```
+
+```{r assets, include=FALSE}
+# ---------- locating bundled / cached assets ---------------------------------
+rmd_dir <- tryCatch({
+  ci <- knitr::current_input(dir = TRUE)
+  if (length(ci) == 1 && nzchar(ci)) dirname(ci) else getwd()
+}, error = function(e) getwd())
+cache_dir <- tools::R_user_dir("convergEU", "cache")
+
+find_asset <- function(file, cache_name = file) {
+  cands <- c(system.file("extdata", file, package = "convergEU"),
+             file.path(rmd_dir, file),
+             file.path(cache_dir, cache_name))
+  hit <- cands[nzchar(cands) & file.exists(cands)]
+  if (length(hit)) hit[1] else NA_character_
+}
+
+# Chart.js, written inline so the HTML works offline and when moved
+chartjs_version <- "4.4.1"
+chartjs_tag <- local({
+  hit <- find_asset("chart.umd.min.js", paste0("chartjs-", chartjs_version, ".min.js"))
+  urls <- c(sprintf("https://cdnjs.cloudflare.com/ajax/libs/Chart.js/%s/chart.umd.min.js", chartjs_version),
+            sprintf("https://cdn.jsdelivr.net/npm/chart.js@%s/dist/chart.umd.js", chartjs_version))
+  if (is.na(hit)) {
+    dest <- file.path(cache_dir, paste0("chartjs-", chartjs_version, ".min.js"))
+    dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+    for (u in urls) {
+      ok <- tryCatch(utils::download.file(u, dest, quiet = TRUE, mode = "wb") == 0,
+                     error = function(e) FALSE, warning = function(w) FALSE)
+      if (isTRUE(ok) && file.exists(dest) && file.info(dest)$size > 50000) { hit <- dest; break }
+      if (file.exists(dest)) unlink(dest)
+    }
+  }
+  if (is.na(hit)) {
+    warning("Chart.js could not be found or downloaded: the fiche will load it from the web, ",
+            "so charts will not display offline.")
+    sprintf('<script src="%s"></script>', urls[1])
+  } else {
+    js <- paste(readLines(hit, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
+    js <- gsub("</script", "<\\/script", js, fixed = TRUE)
+    paste0("<script>/*! Chart.js v", chartjs_version, " | (c) Chart.js Contributors | MIT License */\n",
+           js, "\n</script>")
+  }
+})
+
+# Eurofound logo as a data URI (optional)
+logo_html <- local({
+  hit <- find_asset("eurofound.jpg")
+  if (is.na(hit)) "" else
+    paste0('<img class="cover-logo" alt="Eurofound" src="', knitr::image_uri(hit), '">')
+})
+
+# Map boundaries (GISCO NUTS, 1:60M), returned in EPSG:3035 with columns code, name
+prep_geo <- function(g) {
+  id <- if ("NUTS_ID" %in% names(g)) g$NUTS_ID else g$geo
+  nm <- if ("NAME_LATN" %in% names(g)) g$NAME_LATN else id
+  g  <- sf::st_sf(code = as.character(id), name = as.character(nm), geometry = sf::st_geometry(g))
+  g  <- sf::st_transform(g, 3035)
+  suppressWarnings(sf::st_make_valid(g))
+}
+get_fiche_geo <- function(level, year) {
+  fn  <- sprintf("geo_nuts%d_%s_60M.rds", level, year)
+  hit <- find_asset(fn)
+  if (!is.na(hit)) return(readRDS(hit))
+  if (!requireNamespace("eurostat", quietly = TRUE)) return(NULL)
+  g <- tryCatch(suppressMessages(eurostat::get_eurostat_geospatial(
+         output_class = "sf", resolution = "60", nuts_level = level, year = as.character(year))),
+       error = function(e) NULL)
+  if (is.null(g) || nrow(g) == 0) return(NULL)
+  g <- prep_geo(g)
+  dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+  try(saveRDS(g, file.path(cache_dir, fn)), silent = TRUE)
+  g
+}
+```
+
+```{r data-prep}
+timeName  <- params$timeName
+ptime_0   <- as.numeric(params$time_0)
+ptime_t   <- as.numeric(params$time_t)
+indiType  <- params$indiType
+indicaT   <- if (is.null(params$indicaT) || is.na(params$indicaT)) params$workingDF else params$indicaT
+aggregation <- params$seleAggre
+
+if (!indiType %in% c("highBest", "lowBest")) stop("indiType must be 'highBest' or 'lowBest'.")
+if (ptime_t <= ptime_0) stop("time_t must be greater than time_0.")
+
+wkDF  <- params$workTB
+if (!timeName %in% names(wkDF)) stop("Time variable '", timeName, "' not found in workTB.")
+wkDF1 <- dplyr::filter(wkDF, .data[[timeName]] >= ptime_0 & .data[[timeName]] <= ptime_t)
+wkDF1 <- dplyr::arrange(wkDF1, .data[[timeName]])
+
+if (!(aggregation %in% c(convergEU_glb()$labels_clusters, "custom"))) {
+  stop("Wrong aggregation selected. See convergEU_glb()$labels_clusters")
+}
+if (aggregation != "custom") {
+  sele_ms <- convergEU_glb()[[aggregation]]$memberStates$codeMS
+  missing_ms <- setdiff(sele_ms, names(wkDF1))
+  if (length(missing_ms) > 0) stop("Countries missing from workTB: ", paste(missing_ms, collapse = ", "))
+  ms_names <- convergEU_glb()[[aggregation]]$memberStates
+} else {
+  sele_ms  <- setdiff(names(wkDF1), timeName)
+  ms_names <- dplyr::tibble(MS = sele_ms, codeMS = sele_ms)
+}
+wkDF2 <- wkDF1[, c(timeName, sele_ms)]
+if (any(!stats::complete.cases(wkDF2))) stop("Missing values in workTB: impute before making the fiche.")
+if (!all(c(ptime_0, ptime_t) %in% wkDF2[[timeName]])) stop("time_0 or time_t not present in the data.")
+
+# replace exact zeros with a small positive value (as in indica_fi_3.Rmd)
+vals <- unlist(wkDF2[, sele_ms])
+if (all(vals >= 0) && any(vals == 0)) {
+  min_nz <- min(vals[vals > 0]) / 100
+  for (cc in sele_ms) wkDF2[[cc]][wkDF2[[cc]] == 0] <- min_nz
+}
+
+unit_level <- if (all(nchar(sele_ms) == 2)) 0L else if (all(nchar(sele_ms) == 4)) 2L else NA_integer_
+unit_word  <- if (identical(unit_level, 2L)) "regions" else "countries"
+
+years <- wkDF2[[timeName]]
+nYrs  <- length(years)
+row0  <- which(years == ptime_0); rowT <- which(years == ptime_t)
+y0    <- unlist(wkDF2[row0, sele_ms]); yT <- unlist(wkDF2[rowT, sele_ms])
+better_if_up <- indiType == "highBest"
+
+# measures to compute
+allMeasures <- c("beta","sigma", "delta", "gamma" )
+if (length(setdiff(params$seleMeasure, c(allMeasures, "all"))) > 0) stop("Wrong measures selected.")
+semaforo <- setNames(as.list(allMeasures %in% params$seleMeasure | "all" %in% params$seleMeasure),
+                     allMeasures)
+
+out_packed_list <- list(params = params[setdiff(names(params), "workTB")])
+```
+
+```{r compute}
+# ---- quintile clusters (5 = top performer, whatever the indicator type) ----
+q_mat <- t(apply(as.matrix(wkDF2[, sele_ms]), 1, quintile_ties, n = 5, tie_rule = tie_rule_fiche))
+colnames(q_mat) <- sele_ms
+if (!better_if_up) q_mat <- 6 - q_mat
+cl0 <- q_mat[row0, ]; clT <- q_mat[rowT, ]
+
+# ---- average ----------------------------------------------------------------
+sigCores <- sigma_conv(wkDF2, timeName = timeName, time_0 = ptime_0, time_t = ptime_t)
+if (!is.null(sigCores$err)) stop(sigCores$err)
+sig  <- sigCores$res
+avg  <- sig$mean
+diffeAve <- avg[nYrs] - avg[1]
+labelAveDelta <- if (diffeAve == 0) "unchanged" else
+  if ((diffeAve > 0) == better_if_up) "upward change" else "downward change"
+ms_up   <- sele_ms[(yT - y0) >= 0]
+ms_down <- sele_ms[(yT - y0) <  0]
+
+# ---- upward / downward convergence declaration (Eurofound framework) ------
+codi_sd <- upDo_CoDi(wkDF2, timeName = timeName, indiType = indiType,
+                     time_0 = ptime_0, time_t = ptime_t, heter_fun = "sd_enne")
+codi_cv <- upDo_CoDi(wkDF2, timeName = timeName, indiType = indiType,
+                     time_0 = ptime_0, time_t = ptime_t, heter_fun = "CV_enne")
+codi_label <- function(x) {
+  s <- if (x$res$declaration_strict != "none") x$res$declaration_strict else x$res$declaration_weak
+  paste(s, tolower(x$res$declaration_type))
+}
+label_codi_sd <- codi_label(codi_sd)
+label_codi_cv <- codi_label(codi_cv)
+
+# ---- sigma ------------------------------------------------------------------
+sd0 <- sig$stdDev[1]; sdT <- sig$stdDev[nYrs]
+cv  <- 100 * sig$CV
+cv0 <- cv[1];         cvT <- cv[nYrs]
+lab_sig <- function(d) if (d < 0) "convergence" else if (d == 0) "unchanged" else "divergence"
+label_sigmaSD <- lab_sig(sdT - sd0)
+label_sigmaCV <- lab_sig(cvT - cv0)
+
+# ---- beta -------------------------------------------------------------------
+beta_ok <- FALSE; beta_msg <- NULL
+if (semaforo$beta) {
+  if (any(c(y0, yT) <= 0)) {
+    beta_msg <- "Beta convergence is not computed because the indicator takes zero or negative values (logarithms required)."
+  } else {
+    betaRes <- beta_conv(wkDF2, time_0 = ptime_0, time_t = ptime_t, timeName = timeName)
+    if (!is.null(betaRes$err)) {
+      beta_msg <- betaRes$err
+    } else {
+      beta_ok   <- TRUE
+      b_sum     <- betaRes$res$summary
+      beta0     <- b_sum$estimate[b_sum$term == "(Intercept)"]
+      beta1     <- betaRes$res$beta1
+      beta_p    <- b_sum$p.value[b_sum$term == "indic"]
+      beta_stars <- if (beta_p < 0.01) "***" else if (beta_p < 0.05) "**" else if (beta_p < 0.1) "*" else ""
+      beta_sig  <- beta_p < 0.05
+      label_beta <- if (beta1 <= 0) "convergence" else "divergence"   # as in indica_fi_2_beta.Rmd
+      beta_pts  <- betaRes$res$workTB
+    }
+  }
+}
+
+# ---- delta ------------------------------------------------------------------
+if (semaforo$delta) {
+  resDelta <- delta_conv(wkDF2, timeName = timeName, indiType = indiType,
+                         time_0 = ptime_0, time_t = ptime_t, extended = TRUE)
+  if (!is.null(resDelta$err)) stop(resDelta$err)
+  delta_ts  <- resDelta$res$delta_conv
+  delta0    <- delta_ts$delta[1]; deltaT <- delta_ts$delta[nrow(delta_ts)]
+  label_delta <- resDelta$res$label_conver
+  best_T <- if (better_if_up) names(which.max(yT)) else names(which.min(yT))
+  best_0 <- if (better_if_up) names(which.max(y0)) else names(which.min(y0))
+}
+
+# ---- gamma ------------------------------------------------------------------
+if (semaforo$gamma) {
+  resGamma <- gamma_conv(wkDF2, ref = ptime_0, last = ptime_t, timeName = timeName)
+  if (!is.null(resGamma$err)) stop(resGamma$err)
+  KI <- as.numeric(resGamma$res)
+  # descriptive bands for the Kendall index (editorial choice, not part of the package)
+  gamma_band <- if (KI >= 0.9) "low rank mobility" else if (KI >= 0.7) "moderate rank mobility" else "high rank mobility"
+  rank_fun <- function(v) if (better_if_up) rank(-v, ties.method = "min") else rank(v, ties.method = "min")
+  rk0 <- rank_fun(y0); rkT <- rank_fun(yT)
+  rk_change <- rk0 - rkT                         # positive = moved up the ranking
+  top_movers_up   <- head(names(sort(rk_change[rk_change > 0], decreasing = TRUE)), 3)
+  top_movers_down <- head(names(sort(rk_change[rk_change < 0])), 3)
+}
+
+# ---- member-state dynamics: patterns first vs last year -------------------
+pat_fl <- ms_pattern_59(wkDF2[c(row0, rowT), ], timeName = timeName)
+pat_tags <- pat_fl$res$mat_num_tags
+pat_code <- setNames(as.numeric(unlist(pat_tags[, 2])), pat_tags$Country)[sele_ms]
+pat_class <- ifelse(is.na(pat_code) | pat_code == 60, "na",
+              ifelse(pat_code <= 20, "conv", ifelse(pat_code <= 40, "div", "mixed")))
+pat_label <- ifelse(pat_class == "conv", paste0("C", pat_code),
+              ifelse(pat_class == "div", paste0("D", pat_code - 20),
+               ifelse(pat_class == "mixed", paste0("S", pat_code - 40), "n.a.")))
+
+# ---- gap from the mean (demea_change) -------------------------------------
+res_gap <- demea_change(wkDF2, timeName = timeName, time_0 = ptime_0, time_t = ptime_t,
+                        sele_countries = sele_ms, doplot = FALSE)
+gap <- res_gap$res$stats
+gap <- gap[match(sele_ms, gap$MS), ]
+
+# ---- overall assessment ------------------------------------------------------
+measure_res <- c(
+  if (beta_ok) c(beta = label_beta),
+  if (semaforo$sigma) c(sigma = if (label_sigmaSD == label_sigmaCV) label_sigmaSD else "mixed"),
+  if (semaforo$delta) c(delta = label_delta)
+)
+overall <- if (length(measure_res) == 0) "n.a." else
+  if (all(measure_res == "convergence")) "Convergence" else
+  if (all(measure_res == "divergence")) "Divergence" else "Mixed"
+overall_sub <- paste(c(
+  if (beta_ok) paste("Beta", substr(label_beta, 1, 4)),
+  if (semaforo$sigma) paste("Sigma", if (measure_res[["sigma"]] == "mixed") "mixed" else substr(measure_res[["sigma"]], 1, 4)),
+  if (semaforo$delta) paste("Delta", substr(label_delta, 1, 4))
+), collapse = " · ")
+```
+
+```{r patterns}
+# ---------- Member State / regional dynamics: the 59 convergEU patterns ---------
+unit_one   <- if (identical(unit_level, 2L)) "region" else "country"
+unit_many  <- if (identical(unit_level, 2L)) "regions" else "Member States"
+dyn_title  <- if (identical(unit_level, 2L)) "Regional dynamics" else "Member State dynamics"
+unit_label <- function(cc) { nm <- ms_names$MS[match(cc, ms_names$codeMS)]; ifelse(is.na(nm), cc, nm) }
+big_n      <- length(sele_ms) > 60          # NUTS2-sized fiches switch to compact displays
+
+# pattern code (map_2_patt_59) -> label and family: C1-C20, D1-D20, S1-S19; 60 = not classified
+patt_lab <- function(k) ifelse(is.na(k) | k == 60, "n.c.",
+              ifelse(k <= 20, paste0("C", k), ifelse(k <= 40, paste0("D", k - 20), paste0("S", k - 40))))
+patt_fam <- function(k) ifelse(is.na(k) | k == 60, "nc", ifelse(k <= 20, "C", ifelse(k <= 40, "D", "S")))
+fam_word <- c(C = "convergence", D = "divergence", S = "same gap", nc = "not classified")
+
+# Upward / downward highlighting: SAME codes and shades as indica_fi_3.Rmd.
+#   up2 = dark green, up1 = light green, dn1 = light red, dn2 = dark red.
+#   Edit here if the mapping is revised.
+patt_highlight <- if (better_if_up) {
+  c(`3` = "up2", `4` = "up2", `1` = "up1", `2` = "up1",
+    `37` = "dn2", `38` = "dn2", `39` = "dn1", `40` = "dn1")
+} else {
+  c(`18` = "up2", `19` = "up2", `17` = "up1", `20` = "up1",
+    `23` = "dn2", `24` = "dn2", `21` = "dn1", `22` = "dn1")
+}
+hl_of <- function(k) { h <- unname(patt_highlight[as.character(k)]); ifelse(is.na(h), "none", h) }
+hl_word <- c(up2 = "upward convergence (dark)", up1 = "upward convergence (light)",
+             dn1 = "downward divergence (light)", dn2 = "downward divergence (dark)", none = "")
+
+dir_word <- function(d) ifelse(d == 0, "unchanged", ifelse((d > 0) == better_if_up, "improved", "worsened"))
+arrow_of <- function(d) ifelse(d > 0, "↑", ifelse(d < 0, "↓", "→"))
+pos_word <- function(g) ifelse(g > 0, "above", ifelse(g < 0, "below", "equal to"))
+
+cell_tip <- function(cc, k, ms, eu, y1, y2) {
+  g0 <- ms[1] - eu[1]; g1 <- ms[2] - eu[2]
+  paste0(unit_label(cc), " (", cc, "), ", y1, "→", y2, ": pattern ", patt_lab(k), " – ",
+         fam_word[patt_fam(k)], if (hl_of(k) != "none") paste0(", ", hl_word[hl_of(k)]), ". ",
+         cc, " ", fmt(ms[1]), "→", fmt(ms[2]), " (", sgn(ms[2] - ms[1]), ", ", dir_word(ms[2] - ms[1]), "); ",
+         "average ", fmt(eu[1]), "→", fmt(eu[2]), " (", sgn(eu[2] - eu[1]), ", ", dir_word(eu[2] - eu[1]), "). ",
+         pos_word(g0), " the average in ", y1, ", ", pos_word(g1), " in ", y2,
+         "; absolute gap ", fmt(abs(g0)), "→", fmt(abs(g1)), ".")
+}
+cell_html <- function(cc, k, ms, eu, y1, y2, extra_class = "") {
+  paste0('<td class="pc pc-', hl_of(k), ' fam-', patt_fam(k), extra_class, '" title="',
+         esc(cell_tip(cc, k, ms, eu, y1, y2)), '"><span class="pl">', patt_lab(k),
+         '</span><span class="ar"><b class="ms">', arrow_of(ms[2] - ms[1]), '</b><b class="eu">',
+         arrow_of(eu[2] - eu[1]), '</b></span></td>')
+}
+
+# --- year-by-year patterns + first/last ------------------------------------
+pat_all <- ms_pattern_59(wkDF2, timeName = timeName)
+if (!is.null(pat_all$err)) stop(pat_all$err)
+pm <- pat_all$res$mat_num_tags
+pm <- pm[match(sele_ms, pm$Country), ]
+pair_cols <- setdiff(names(pm), "Country")
+
+fl_code <- pat_code                                  # first vs last year (ms_pattern_59 above)
+fl_fam  <- patt_fam(fl_code)
+own_dir <- dir_word(yT - y0)
+avg_dir <- dir_word(avg[nYrs] - avg[1])
+
+row_order <- sele_ms[order(match(fl_fam, c("C", "S", "D", "nc")), fl_code)]
+
+pm_html <- if (!big_n) {
+  head_pairs <- paste0(vapply(seq_along(pair_cols), function(j)
+    paste0('<th><span>', years[j], '</span><span>', years[j + 1], '</span></th>'), ""), collapse = "")
+  body <- paste0(vapply(row_order, function(cc) {
+    cells <- paste0(vapply(seq_along(pair_cols), function(j)
+      cell_html(cc, as.numeric(pm[[pair_cols[j]]][match(cc, pm$Country)]),
+                wkDF2[[cc]][j:(j + 1)], avg[j:(j + 1)], years[j], years[j + 1]), ""), collapse = "")
+    last <- cell_html(cc, fl_code[[cc]], c(y0[[cc]], yT[[cc]]), avg[c(1, nYrs)], ptime_0, ptime_t, " fl")
+    paste0('<tr><td class="u" title="', esc(unit_label(cc)), '">', cc, '</td>', cells, last, '</tr>')
+  }, ""), collapse = "")
+  paste0('<div class="pm-wrap"><table class="pm"><thead><tr><th class="u"></th>', head_pairs,
+         '<th class="fl"><span>', ptime_0, '</span><span>', ptime_t, '</span></th></tr></thead><tbody>',
+         body, '</tbody></table></div>')
+} else {
+  # compact view for many regions: counts per year pair
+  cats <- c(up2 = "Upward conv. (dark)", up1 = "Upward conv. (light)", C = "Other convergence",
+            S = "Same gap", D = "Other divergence", dn1 = "Downward div. (light)",
+            dn2 = "Downward div. (dark)", nc = "Not classified")
+  cat_of <- function(k) ifelse(hl_of(k) != "none", hl_of(k), patt_fam(k))
+  cols_k <- c(pair_cols, "fl")
+  hdr <- paste0(vapply(cols_k, function(cl) if (cl == "fl")
+    paste0('<th class="fl"><span>', ptime_0, '</span><span>', ptime_t, '</span></th>') else
+    paste0('<th><span>', sub("/.*", "", cl), '</span><span>', sub(".*/", "", cl), '</span></th>'), ""), collapse = "")
+  rows <- paste0(vapply(names(cats), function(ct) {
+    tds <- paste0(vapply(cols_k, function(cl) {
+      k <- if (cl == "fl") fl_code else as.numeric(pm[[cl]])
+      n <- sum(cat_of(k) == ct)
+      paste0('<td class="', if (cl == "fl") "fl " else "", 'pc-', if (ct %in% c("up2", "up1", "dn1", "dn2")) ct else "none",
+             '">', if (n) n else "·", '</td>')
+    }, ""), collapse = "")
+    paste0('<tr><td class="u">', cats[[ct]], '</td>', tds, '</tr>')
+  }, ""), collapse = "")
+  paste0('<div class="pm-wrap"><table class="pm pm-compact"><thead><tr><th class="u">Number of ', unit_many,
+         '</th>', hdr, '</tr></thead><tbody>', rows, '</tbody></table></div>')
+}
+
+# --- B: direction x convergence grid (first vs last year) ------------------
+chip <- function(cc) paste0('<span class="chip chip-', hl_of(fl_code[[cc]]), '" title="', esc(cell_tip(
+  cc, fl_code[[cc]], c(y0[[cc]], yT[[cc]]), avg[c(1, nYrs)], ptime_0, ptime_t)), '">', cc,
+  '<small>', patt_lab(fl_code[[cc]]), '</small></span>')
+grid_rows <- c(C = "Converging to the average (C)", S = "Same gap as the average (S)",
+               D = "Diverging from the average (D)")
+if (any(fl_fam == "nc")) grid_rows <- c(grid_rows, nc = "Not classified")
+grid_cols <- c(improved = "Improved", unchanged = "No change", worsened = "Worsened")
+grid_cells <- paste0(vapply(names(grid_rows), function(r) {
+  paste0('<div class="dg-r">', grid_rows[[r]], '</div>', paste0(vapply(names(grid_cols), function(cn) {
+    who <- row_order[fl_fam[row_order] == r & own_dir[row_order] == cn]
+    key <- if (r == "C" && cn == "improved") " key-good" else if (r == "D" && cn == "worsened") " key-bad" else ""
+    inner <- if (!length(who)) "" else if (big_n)
+      paste0('<span class="dg-n" title="', esc(paste(who, collapse = ", ")), '">', length(who), '</span>') else
+      paste0(vapply(who, chip, ""), collapse = "")
+    paste0('<div class="dg-c', key, '">', inner, '</div>')
+  }, ""), collapse = ""))
+}, ""), collapse = "")
+dg_html <- paste0(
+  '<div class="dg"><div class="dg-h dg-corner">', esc(aggregation), ' average ', ptime_0, '→', ptime_t, ': ',
+  fmt(avg[1]), '→', fmt(avg[nYrs]), ' (', avg_dir, ')</div>',
+  paste0(vapply(names(grid_cols), function(cn) paste0('<div class="dg-h">', grid_cols[[cn]],
+    '<small>own change, ', ptime_0, '\u2192', ptime_t, '</small></div>'), ""), collapse = ""),
+  grid_cells, '</div>')
+
+# --- gap-to-average arrows (first vs last year) -----------------------------
+perf_sign <- if (better_if_up) 1 else -1             # positive gap = better than the average
+ga <- tibble::tibble(code = sele_ms, name = unit_label(sele_ms),
+                     g0 = perf_sign * (unname(y0) - avg[1]), gT = perf_sign * (unname(yT) - avg[nYrs]),
+                     dir = unname(own_dir), lab = patt_lab(fl_code), hl = hl_of(fl_code))
+ga_full <- ga                                     # all units, kept for the exported tables
+ga_note <- ""
+if (nrow(ga) > 60) {
+  keep <- order(abs(abs(ga$gT) - abs(ga$g0)), decreasing = TRUE)[1:50]
+  ga <- ga[sort(keep), ]
+  ga_note <- paste0("Showing the 50 ", unit_many, " whose distance from the average changed most.")
+}
+ga <- ga[order(ga$g0, decreasing = TRUE), ]
+
+# --- C: quintile transition matrix ------------------------------------------
+tm_cell <- function(i, j) {             # i = quintile t0, j = quintile tT
+  who <- sele_ms[cl0 == i & clT == j]
+  cls <- if (i == j) "diag" else if (j > i) "tup" else "tdn"
+  inner <- if (!length(who)) "" else if (big_n)
+    paste0('<span class="dg-n" title="', esc(paste(who, collapse = ", ")), '">', length(who), '</span>') else
+    paste0('<span class="chip" title="', esc(unit_label(who)), '">', who, '</span>', collapse = "")
+  paste0('<td class="', cls, '">', inner, '</td>')
+}
+trans_html <- paste0(
+  '<div class="sub-label">Quintile transitions - rows: cluster in ', ptime_0, ' - columns: cluster in ', ptime_t, '</div>',
+  '<div class="pm-wrap" style="border:none"><table class="tm"><thead><tr><th></th>',
+  paste0('<th>Q', 1:5, c(" lagging", "", "", "", " top"), '</th>', collapse = ""), '</tr></thead><tbody>',
+  paste0(vapply(5:1, function(i) paste0('<tr><th>Q', i, '</th>',
+    paste0(vapply(1:5, function(j) tm_cell(i, j), ""), collapse = ""), '</tr>'), ""), collapse = ""),
+  '</tbody></table></div>',
+  '<div class="legend-row" style="justify-content:center">',
+  '<div class="legend-item"><div class="legend-swatch" style="background:#eef7f1;border:.5px solid var(--conv)"></div>Moved to a better quintile</div>',
+  '<div class="legend-item"><div class="legend-swatch" style="background:var(--bg2);border:.5px solid var(--border)"></div>Same quintile</div>',
+  '<div class="legend-item"><div class="legend-swatch" style="background:#fbeeee;border:.5px solid var(--div)"></div>Moved to a worse quintile</div></div>')
+```
+
+```{r year-stats}
+# ---------- per-year distribution statistics (summary chart + boxplots) -------
+mat_ms <- as.matrix(wkDF2[, sele_ms])
+yr_stats <- do.call(rbind, lapply(seq_len(nYrs), function(r) {
+  v  <- mat_ms[r, ]
+  q  <- stats::quantile(v, c(.25, .5, .75), names = FALSE, type = 7)   # same quartiles as ggplot2
+  iq <- q[3] - q[1]
+  w_lo <- min(v[v >= q[1] - 1.5 * iq]); w_hi <- max(v[v <= q[3] + 1.5 * iq])
+  b_v <- if (better_if_up) max(v) else min(v); w_v <- if (better_if_up) min(v) else max(v)
+  data.frame(time = years[r], mean = mean(v), sd = sig$stdDev[r], median = q[2], q1 = q[1], q3 = q[3],
+             whisker_lo = w_lo, whisker_hi = w_hi, min = min(v), max = max(v),
+             best = b_v,  best_code  = paste(sele_ms[v == b_v], collapse = "/"),
+             worst = w_v, worst_code = paste(sele_ms[v == w_v], collapse = "/"),
+             outside_whiskers = paste(sele_ms[v < w_lo | v > w_hi], collapse = "/"),
+             stringsAsFactors = FALSE)
+}))
+bw_gap <- abs(yr_stats$best - yr_stats$worst)
+```
+
+```{r narratives}
+better_word <- if (better_if_up) "higher" else "lower"
+ind_lbl  <- paste0("<em>", esc(indicaT), "</em>")
+
+narr_traj <- paste0(
+  "Between ", ptime_0, " and ", ptime_t, ", the ", esc(aggregation), " unweighted average of ", ind_lbl,
+  " moved from ", fmt(avg[1]), " to ", fmt(avg[nYrs]), " (", sgn(diffeAve), "), an <strong>", labelAveDelta,
+  "</strong> for this ", policy_target, " indicator (", better_word, " values are better). ",
+  length(ms_up), " of ", length(sele_ms), " countries recorded an increase and ", length(ms_down),
+  " a decrease. In ", ptime_t, " the best performers were ",
+  lst(names(sort(yT, decreasing = better_if_up))[1:3]), " and the weakest were ",
+  lst(names(sort(yT, decreasing = !better_if_up))[1:3]), ".")
+
+yr_max_avg <- years[which.max(avg)]; yr_min_avg <- years[which.min(avg)]
+narr_avg <- paste0(
+  "The average reached its highest value in ", yr_max_avg, " (", fmt(max(avg)), ") and its lowest in ",
+  yr_min_avg, " (", fmt(min(avg)), "). Countries with an increase between ", ptime_0, " and ", ptime_t,
+  ": ", lst(ms_up, 10), ". Countries with a decrease: ", lst(ms_down, 10), ". ",
+  "The best performer was ", yr_stats$best_code[1], " in ", ptime_0, " (", fmt(yr_stats$best[1]), ") and ",
+  yr_stats$best_code[nYrs], " in ", ptime_t, " (", fmt(yr_stats$best[nYrs]), "); the weakest was ",
+  yr_stats$worst_code[1], " (", fmt(yr_stats$worst[1]), ") and ", yr_stats$worst_code[nYrs], " (",
+  fmt(yr_stats$worst[nYrs]), "). The distance between best and worst went from ", fmt(bw_gap[1]), " to ",
+  fmt(bw_gap[nYrs]), ".")
+
+if (beta_ok) {
+  g_rate <- setNames(beta_pts$deltaIndic, beta_pts$countries)
+  narr_beta <- paste0(
+    "The estimated beta coefficient is ", fmt(beta1, 4), " (p = ", fmt(beta_p, 3), "). ",
+    if (beta1 <= 0 & indiType=="highBest") "The negative sign indicates catching-up: countries starting from lower values grew faster on average."
+    else if(beta1 <= 0 & indiType=="lowBest") "The negative sign indicates catching-up: countries starting from higher values decreased faster on average (this is a minismation target)."
+    else "The positive sign indicates that countries did not move together toward the policy target; i.e. no catching-up. ",
+    if (beta_sig) "The coefficient is statistically significant at the 5% level. "
+    else "The coefficient is not statistically significant at the 5% level, so the result should be read with caution. ",
+    "Fastest average annual log-growth: ", lst(names(sort(g_rate, decreasing = TRUE))[1:3]),
+    "; slowest: ", lst(names(sort(g_rate))[1:3]), ". The adjusted R² is ",
+    fmt(betaRes$res$adj.r.squared, 3), ".")
+}
+
+if (semaforo$sigma) {
+  narr_sigma <- paste0(
+    "The standard deviation went from ", fmt(sd0, 3), " to ", fmt(sdT, 3), " (", sgn(sdT - sd0, 3),
+    "): <strong>", label_sigmaSD, "</strong> in absolute terms. The coefficient of variation went from ",
+    fmt(cv0, 3), " to ", fmt(cvT, 3), " (", sgn(cvT - cv0, 3), "): <strong>", label_sigmaCV,
+    "</strong> relative to the mean. ",
+    if (label_sigmaSD != label_sigmaCV) "The two measures disagree: the change in the mean affects relative and absolute dispersion differently. " else "",
+    "Dispersion peaked in ", years[which.max(sig$stdDev)], " (SD) and ", years[which.max(cv)],
+    " (CV), and was lowest in ", years[which.min(sig$stdDev)], " (SD) and ", years[which.min(cv)], " (CV). ",
+    "The interquartile range (middle half of the countries) went from ", fmt(yr_stats$q3[1] - yr_stats$q1[1]), " to ",
+    fmt(yr_stats$q3[nYrs] - yr_stats$q1[nYrs]), ". ",
+    if (nzchar(yr_stats$outside_whiskers[nYrs])) paste0("Outside the boxplot whiskers in ", ptime_t, ": ",
+      gsub("/", ", ", yr_stats$outside_whiskers[nYrs]), ".") else
+      paste0("No country lies outside the boxplot whiskers in ", ptime_t, "."))
+}
+
+if (semaforo$delta) {
+  narr_delta <- paste0(
+    "The sum of distances from the best performer went from ", fmt(delta0, 1), " to ", fmt(deltaT, 1),
+    " (", sgn(deltaT - delta0, 1), "): <strong>", label_delta, "</strong>. ",
+    "The best performer was ", best_0, " in ", ptime_0, " and ", best_T, " in ", ptime_t, ". ",
+    "Delta peaked in ", delta_ts$time[which.max(delta_ts$delta)], " and was lowest in ",
+    delta_ts$time[which.min(delta_ts$delta)], ".",
+    if (resDelta$res$label_strict == "strict") " The change is strict: all countries moved in the same direction relative to the best performer." else "")
+}
+
+if (semaforo$gamma) {
+  narr_gamma <- paste0(
+    "A Kendall index of ", fmt(KI, 3), " indicates ", gamma_band, " between ", ptime_0, " and ", ptime_t,
+    " (1 = identical rankings in every year). ",
+    if (length(top_movers_up) > 0)
+      paste0("Largest gains in rank: ", paste0(top_movers_up, " (+", rk_change[top_movers_up], ")", collapse = ", "), ". ") else "",
+    if (length(top_movers_down) > 0)
+      paste0("Largest losses: ", paste0(top_movers_down, " (", rk_change[top_movers_down], ")", collapse = ", "), ". ") else "",
+    "Rank mobility on its own says nothing about direction; read it together with the beta, sigma and delta results.")
+}
+
+n_cell <- function(f, d) sum(fl_fam == f & own_dir == d)
+n_hl   <- table(factor(hl_of(fl_code), levels = c("up2", "up1", "dn1", "dn2")))
+closer <- ga$code[abs(ga$gT) < abs(ga$g0)]; further <- ga$code[abs(ga$gT) > abs(ga$g0)]
+narr_ms <- paste0(
+  "Comparing ", ptime_0, " with ", ptime_t, ", the ", esc(aggregation), " average ", avg_dir, " (",
+  sgn(avg[nYrs] - avg[1]), "). ", n_cell("C", "improved"), " ", unit_many, " improved while converging to the average and ",
+  n_cell("D", "worsened"), " worsened while diverging from it; ", sum(fl_fam == "C"), " converged, ",
+  sum(fl_fam == "D"), " diverged and ", sum(fl_fam == "S"), " kept the same gap. ",
+  "Using the upward/downward highlighting of the fiche, ", n_hl[["up2"]] + n_hl[["up1"]],
+  " show upward convergence (", lst(row_order[hl_of(fl_code[row_order]) %in% c("up2", "up1")], 8), ") and ",
+  n_hl[["dn2"]] + n_hl[["dn1"]], " downward divergence (", lst(row_order[hl_of(fl_code[row_order]) %in% c("dn2", "dn1")], 8), "). ",
+  "In the gap chart, ", length(closer), " moved closer to the average and ", length(further), " moved further away",
+  if (length(further)) paste0("; the largest widening was in ",
+    lst(head(ga$code[order(abs(ga$gT) - abs(ga$g0), decreasing = TRUE)], 3)), ".") else ".")
+```
+
+```{r json}
+cl_names <- c("Cluster 1 – lagging", "Cluster 2", "Cluster 3", "Cluster 4", "Cluster 5 – top")
+fiche <- list(
+  years = years, indicator = indicaT, aggregation = aggregation, t0 = ptime_0, tT = ptime_t,
+  countries = lapply(sele_ms, function(cc) list(
+    code = cc, cl0 = unname(cl0[cc]), clT = unname(clT[cc]),
+    series = unname(wkDF2[[cc]]), t0 = unname(y0[cc]), tT = unname(yT[cc]))),
+  avg = unname(avg), sd = unname(sig$stdDev), cv = unname(cv),
+  beta = if (beta_ok) list(b0 = beta0, b1 = beta1,
+                           pts = lapply(seq_len(nrow(beta_pts)), function(i)
+                             list(code = beta_pts$countries[i], x = beta_pts$indic[i], y = beta_pts$deltaIndic[i],
+                                  cl = unname(cl0[beta_pts$countries[i]])))) else NULL,
+  delta = if (semaforo$delta) list(time = delta_ts$time, value = delta_ts$delta) else NULL,
+  gaparrow = list(code = ga$code, name = ga$name, g0 = ga$g0, gT = ga$gT, dir = ga$dir, lab = ga$lab,
+                  t0 = ptime_0, tT = ptime_t, perf = if (better_if_up) "higher" else "lower"),
+  clusterNames = cl_names,
+  higherBetter = better_if_up,
+  stats = list(median = yr_stats$median, q1 = yr_stats$q1, q3 = yr_stats$q3,
+               wlo = yr_stats$whisker_lo, whi = yr_stats$whisker_hi,
+               best = yr_stats$best, bestCode = yr_stats$best_code,
+               worst = yr_stats$worst, worstCode = yr_stats$worst_code)
+)
+fiche_json <- jsonlite::toJSON(fiche, auto_unbox = TRUE, digits = NA, null = "null", na = "null")
+
+out_packed_list$results <- list(
+  average = tibble(time = years, mean = avg), sigma = sig,
+  beta = if (beta_ok) betaRes$res else NULL,
+  delta = if (semaforo$delta) resDelta$res else NULL,
+  gamma = if (semaforo$gamma) KI else NULL,
+  quintiles = dplyr::bind_cols(tibble(time = years), as.data.frame(q_mat)),
+  patterns_first_last = pat_tags, patterns_yearly = pm, gap_sums = gap, gap_arrows = ga,
+  upDo_sd = codi_sd$res, upDo_cv = codi_cv$res)
+```
+
+```{r head-assets}
+emit(chartjs_tag, '
+<style>
+*,*::before,*::after{box-sizing:border-box}
+:root{
+  --eu-blue:#1B3F72;--eu-blue-mid:#2a5298;--eu-blue-light:#e8eef7;--eu-gold:#c8a951;
+  --conv:#2d6a4f;--conv-light:#d8f3dc;--div:#9b2226;--div-light:#fde8e8;
+  --mix:#856404;--mix-light:#fff3cd;
+  --text:#1a1916;--text2:#4a4843;--text3:#7a7772;--bg:#faf9f6;--bg2:#f2f0eb;
+  --border:rgba(0,0,0,.1);
+  --serif:"Source Serif 4",Georgia,"Times New Roman",serif;--sans:"DM Sans",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+}
+html,body{margin:0;padding:0}
+body{font-family:var(--sans);background:var(--bg2);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased}
+.main-container{max-width:none!important;margin:0!important;padding:0!important}
+.page{max-width:900px;margin:2rem auto;background:var(--bg);box-shadow:0 1px 3px rgba(0,0,0,.06)}
+h1,h2,h4,p{margin:0}
+.cover{background:var(--eu-blue);padding:3rem 3rem 2.5rem;position:relative;overflow:hidden}
+.cover::before{content:"";position:absolute;top:-60px;right:-60px;width:300px;height:300px;border-radius:50%;border:40px solid rgba(255,255,255,.04)}
+.cover::after{content:"";position:absolute;bottom:-40px;right:80px;width:180px;height:180px;border-radius:50%;border:25px solid rgba(255,255,255,.04)}
+.cover-eyebrow{font-size:11px;letter-spacing:.1em;color:var(--eu-gold);text-transform:uppercase;margin-bottom:.5rem}
+.cover h1{font-family:var(--serif);font-size:32px;font-weight:600;color:#fff;line-height:1.2;margin-bottom:1.25rem;word-break:break-word}
+.cover-meta{display:flex;gap:2rem;flex-wrap:wrap}
+.meta-label{font-size:10px;letter-spacing:.07em;text-transform:uppercase;color:rgba(255,255,255,.5)}
+.meta-value{font-size:13px;color:rgba(255,255,255,.88);margin-top:2px}
+.cover-pills{display:flex;gap:8px;flex-wrap:wrap;margin-top:1.5rem;padding-top:1.5rem;border-top:.5px solid rgba(255,255,255,.15)}
+.pill{font-size:11px;padding:3px 10px;border-radius:20px;border:.5px solid rgba(255,255,255,.25);color:rgba(255,255,255,.78)}
+.pill a{color:inherit}
+.scorecard{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--border)}
+.score-cell{padding:1.25rem 1.5rem;border-right:.5px solid var(--border)}
+.score-cell:last-child{border-right:none}
+.score-label{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--text3);margin-bottom:4px}
+.score-value{font-size:24px;font-weight:500;line-height:1.1;font-variant-numeric:tabular-nums}
+.score-sub{font-size:11px;color:var(--text3);margin-top:4px}
+.score-badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:4px;font-weight:500;margin-top:6px}
+.badge-conv{background:var(--conv-light);color:var(--conv)}
+.badge-div{background:var(--div-light);color:var(--div)}
+.badge-mixed{background:var(--mix-light);color:var(--mix)}
+.section{padding:2.5rem 3rem;border-bottom:.5px solid var(--border)}
+.section-header{display:flex;align-items:baseline;gap:1rem;margin-bottom:1.25rem}
+.section-num{font-size:11px;color:var(--eu-gold);font-weight:500;letter-spacing:.05em}
+.section-title{font-family:var(--serif);font-size:18px;font-weight:600;color:var(--eu-blue)}
+.intro{font-size:13px;color:var(--text2);line-height:1.7}
+.narrative{background:var(--eu-blue-light);border-left:3px solid var(--eu-blue);border-radius:0 6px 6px 0;padding:1rem 1.25rem;margin-top:1.5rem}
+.narrative-label{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--eu-blue-mid);font-weight:500;margin-bottom:4px}
+.narrative p{font-family:var(--serif);font-size:14px;line-height:1.7}
+.note{font-size:12px;color:var(--text3);margin-top:.75rem;font-style:italic}
+.result-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:1.25rem}
+.result-item{display:flex;align-items:center;gap:8px;background:var(--bg2);border:.5px solid var(--border);border-radius:6px;padding:8px 14px}
+.result-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.result-key{font-size:12px;color:var(--text3)}
+.result-val{font-size:13px;font-weight:500;font-variant-numeric:tabular-nums}
+.chart-wrap{position:relative;width:100%}
+.chart-pair{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;margin-top:1.5rem}
+.chart-card{background:var(--bg);border:.5px solid var(--border);border-radius:8px;padding:1rem 1.25rem;min-width:0}
+.chart-card-title{font-size:12px;font-weight:500;color:var(--text2);margin-bottom:1rem}
+.sub-label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--text3);margin:1.5rem 0 .5rem}
+.legend-row{display:flex;gap:14px;flex-wrap:wrap;margin-top:.75rem}
+.legend-item{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text3)}
+.legend-swatch{width:10px;height:10px;border-radius:2px}
+.country-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:5px}
+.country-tag{font-size:11px;padding:4px 6px;border-radius:4px;text-align:center;font-weight:500;line-height:1.3}
+.country-tag small{display:block;font-weight:400;opacity:.8;font-size:10px}
+.ct-conv{background:var(--conv-light);color:var(--conv)}
+.ct-div{background:var(--div-light);color:var(--div)}
+.ct-mixed{background:var(--mix-light);color:var(--mix)}
+.ct-na{background:var(--bg2);color:var(--text3)}
+.measure-table{width:100%;border-collapse:collapse;margin-top:1.25rem;font-size:13px}
+.measure-table th{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--text3);font-weight:500;padding:6px 10px;text-align:left;border-bottom:1px solid var(--border)}
+.measure-table td{padding:9px 10px;border-bottom:.5px solid var(--border);vertical-align:top;font-variant-numeric:tabular-nums}
+.measure-table tr:last-child td{border-bottom:none}
+.measure-name{font-weight:500}
+.measure-desc{font-size:11px;color:var(--text3)}
+.r-conv{color:var(--conv);font-weight:500}.r-div{color:var(--div);font-weight:500}.r-mixed{color:var(--mix);font-weight:500}
+.appendix{background:var(--bg2);padding:2.5rem 3rem}
+.appendix-title{font-family:var(--serif);font-size:16px;font-weight:600;color:var(--text2);margin-bottom:1.5rem;display:flex;align-items:center;gap:.75rem}
+.appendix-title::before{content:"A";display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:var(--text3);color:#fff;font-size:11px;font-family:var(--sans)}
+.method-block{margin-bottom:1.5rem}
+.method-block h4{font-size:13px;font-weight:500;margin-bottom:.5rem}
+.method-block p{font-size:13px;color:var(--text2);line-height:1.7}
+.formula-box{background:var(--bg);border:.5px solid var(--border);border-radius:6px;padding:.75rem 1rem;margin:.75rem 0;font-family:Georgia,serif;font-size:13px;font-style:italic;color:var(--text2);text-align:center}
+.fiche-footer{background:var(--eu-blue);padding:1rem 3rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+.fiche-footer span{font-size:11px;color:rgba(255,255,255,.55)}
+.cover-logo{margin-left:auto;height:38px;background:#fff;padding:5px 8px;border-radius:5px;align-self:center}
+.map-grid{display:grid;grid-template-columns:1fr 1fr;gap:1.25rem;margin-top:1.5rem}
+.map-wide{margin-top:1.25rem}
+.map-card{background:var(--bg);border:.5px solid var(--border);border-radius:8px;padding:1rem 1rem .5rem;min-width:0}
+.map-card img{width:100%;height:auto;display:block}
+.map-wide .map-card{max-width:560px;margin:0 auto}
+.map-note{font-size:11px;color:var(--text3);margin-top:.5rem}
+.pm-wrap{overflow-x:auto;margin-top:.5rem;border:.5px solid var(--border);border-radius:8px}
+.pm{border-collapse:collapse;font-size:11px;width:100%}
+.pm th{font-weight:500;color:var(--text3);font-size:9.5px;line-height:1.15;padding:4px 3px;text-align:center;border-bottom:1px solid var(--border);background:var(--bg2)}
+.pm th span{display:block}
+.pm td{padding:3px 3px;text-align:center;border-bottom:.5px solid var(--border);white-space:nowrap}
+.pm .u{text-align:left;font-weight:500;padding:3px 8px;position:sticky;left:0;background:var(--bg);z-index:1}
+.pm th.u{background:var(--bg2)}
+.pm .fl{border-left:2px solid var(--text2)}
+.pm-compact td{font-variant-numeric:tabular-nums}
+.pc .pl{font-weight:500;margin-right:3px}
+.pc .ar b{font-weight:700;font-size:11px}
+.pc .ms{color:#1a1916}.pc .eu{color:#2a6fdb}
+.fam-C .pl{color:var(--conv)}.fam-D .pl{color:var(--div)}.fam-S .pl,.fam-nc .pl{color:var(--text3)}
+.pc-up2{background:#2d6a4f}.pc-up1{background:#a7d7b8}.pc-dn1{background:#f2a7a7}.pc-dn2{background:#9b2226}
+.pc-up2,.pc-up2 *,.pc-dn2,.pc-dn2 *{color:#fff!important}
+.dg{display:grid;grid-template-columns:170px repeat(3,1fr);gap:4px;margin-top:.5rem}
+.dg-h{font-size:11px;font-weight:500;color:var(--text2);text-align:center;padding:6px 4px;background:var(--bg2);border-radius:4px}
+.dg-h small{display:block;font-weight:400;color:var(--text3);font-size:10px}
+.dg-corner{text-align:left;font-weight:400;color:var(--text3);font-size:10.5px}
+.dg-r{font-size:11px;font-weight:500;color:var(--text2);padding:8px;background:var(--bg2);border-radius:4px;display:flex;align-items:center}
+.dg-c{min-height:52px;padding:6px;border:.5px solid var(--border);border-radius:4px;display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start;background:var(--bg)}
+.dg-c.key-good{background:#eef7f1;border-color:rgba(45,106,79,.35)}.dg-c.key-bad{background:#fbeeee;border-color:rgba(155,34,38,.35)}
+.chip{font-size:11px;font-weight:500;padding:2px 6px;border-radius:4px;background:var(--bg2);border:.5px solid var(--border);white-space:nowrap;line-height:1.4}
+.chip small{font-weight:400;opacity:.8;margin-left:3px;font-size:10px}
+.chip-up2{background:#2d6a4f;color:#fff;border-color:#2d6a4f}.chip-up1{background:#a7d7b8;border-color:#a7d7b8}
+.chip-dn1{background:#f2a7a7;border-color:#f2a7a7}.chip-dn2{background:#9b2226;color:#fff;border-color:#9b2226}
+.dg-n{font-size:18px;font-weight:500;color:var(--text2);cursor:help}
+.tm{border-collapse:collapse;margin:.25rem auto 0;font-size:11px}
+.tm th{font-weight:500;color:var(--text3);padding:4px 6px;font-size:10px;white-space:nowrap}
+.tm td{border:.5px solid var(--border);padding:4px;vertical-align:top;width:120px;height:42px}
+.tm td.diag{background:var(--bg2)}.tm td.tup{background:#eef7f1}.tm td.tdn{background:#fbeeee}
+.tm .chip{display:inline-block;margin:1px}
+.patt-legend img{width:100%;height:auto;display:block;margin:.5rem 0 1rem}
+.dl-row{display:flex;justify-content:flex-end;margin-top:6px}
+.dl-btn{font:500 10px var(--sans);padding:2px 9px;border:.5px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text3);cursor:pointer;opacity:.8}
+.dl-btn:hover{opacity:1;color:var(--eu-blue);border-color:var(--eu-blue)}
+.footer-btn{font-size:11px;padding:4px 12px;border:.5px solid rgba(255,255,255,.3);border-radius:4px;background:transparent;color:rgba(255,255,255,.8);cursor:pointer;font-family:var(--sans)}
+@media (max-width:760px){
+  .page{margin:0}
+  .cover,.section,.appendix{padding-left:1.25rem;padding-right:1.25rem}
+  .fiche-footer{padding:1rem 1.25rem}
+  .scorecard{grid-template-columns:1fr 1fr}
+  .score-cell:nth-child(2){border-right:none}
+  .score-cell:nth-child(-n+2){border-bottom:.5px solid var(--border)}
+  .chart-pair,.map-grid{grid-template-columns:1fr}
+  .cover-logo{height:30px}
+  .dg{grid-template-columns:90px repeat(3,1fr)}
+  .tm td{width:auto}
+}
+@page{size:A4;margin:12mm}
+@media print{
+  body{background:#fff}.page{margin:0;box-shadow:none;max-width:none}
+  .chart-card,.map-card,.map-grid,.narrative,.result-row,.measure-table,.method-block,.scorecard{break-inside:avoid}
+  .section-header{break-after:avoid}
+  .footer-btn,.dl-btn,.dl-row{display:none}
+  .dg,.tm{break-inside:avoid}
+  .pm{font-size:8px}.pm th{font-size:7.5px}.pm-wrap{overflow:visible}
+  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+</style>
+<div class="page">
+')
+```
+
+```{r cover}
+measures_txt <- paste(cap1(names(semaforo)[unlist(semaforo)]), collapse = " · ")
+emit('
+<div class="cover">
+<div class="cover-eyebrow">', esc(params$auth), ' · convergEU · Indicator fiche</div>
+<h1>', esc(indicaT), '</h1>
+<div class="cover-meta">
+<div><div class="meta-label">Indicator code</div><div class="meta-value">', esc(dataset_name), '</div></div>
+<div><div class="meta-label">Policy target</div><div class="meta-value">', cap1(policy_target), '</div></div>
+<div><div class="meta-label">Time window</div><div class="meta-value">', ptime_0, ' – ', ptime_t, '</div></div>
+<div><div class="meta-label">Aggregation</div><div class="meta-value">', esc(aggregation), ' (', length(sele_ms), ' ', unit_word, ')</div></div>
+<div><div class="meta-label">Measures</div><div class="meta-value">', measures_txt, '</div></div>
+</div>
+<div class="cover-pills">
+<span class="pill">R package: <a href="https://cran.r-project.org/package=convergEU">convergEU</a> ', esc(as.character(utils::packageVersion("convergEU"))), '</span>
+<span class="pill">Framework: Eurofound (2018)</span>
+<span class="pill">Author: ', esc(params$auth), '</span>
+<span class="pill">Generated date: ', esc(fmt_date(params$dataNow)), '</span>
+', logo_html, '
+</div>
+</div>')
+```
+
+```{r scorecard}
+avg_cls  <- if (labelAveDelta == "upward change") "conv" else if (labelAveDelta == "downward change") "div" else "mixed"
+beta_cell <- if (beta_ok) paste0(
+  '<div class="score-cell"><div class="score-label">Beta convergence</div>',
+  '<div class="score-value">', sgn(beta1, 3), '</div>',
+  '<div class="score-sub">p = ', fmt(beta_p, 3), ' ', beta_stars, '</div>',
+  '<div class="score-badge badge-', cls_of(label_beta), '">', label_beta,
+  if (!beta_sig) " (n.s.)" else "", '</div></div>') else paste0(
+  '<div class="score-cell"><div class="score-label">Upward convergence (SD)</div>',
+  '<div class="score-value" style="font-size:16px">', esc(label_codi_sd), '</div>',
+  '<div class="score-sub">mean + dispersion</div></div>')
+emit('
+<div class="scorecard">
+<div class="score-cell"><div class="score-label">', esc(aggregation), ' average ', ptime_0, '</div>
+<div class="score-value">', fmt(avg[1]), '</div><div class="score-sub">unweighted mean</div></div>
+<div class="score-cell"><div class="score-label">', esc(aggregation), ' average ', ptime_t, '</div>
+<div class="score-value">', fmt(avg[nYrs]), '</div><div class="score-sub">delta ', sgn(diffeAve), '</div>
+<div class="score-badge badge-', avg_cls, '">', labelAveDelta, '</div></div>',
+beta_cell, '
+<div class="score-cell"><div class="score-label">Overall assessment</div>
+<div class="score-value" style="font-size:18px">', overall, '</div>
+<div class="score-sub">', overall_sub, '</div>
+<div class="score-badge badge-', cls_of(label_codi_sd), '">', esc(tolower(label_codi_sd)), '</div></div>
+</div>')
+```
+
+```{r sec-trajectories}
+sec <- 0
+sec <- sec + 1
+emit(section_open(sec, "Country trajectories over time", paste0(
+  "The left panel shows each country's trajectory for ", ind_lbl, " over ", ptime_0, "–", ptime_t,
+  ", coloured by its quintile cluster in ", ptime_0, " (cluster 5 = best performers) and labelled at the end point. ",
+  "Hover to identify a line; click a legend entry to hide a cluster. The right panel compares ", ptime_0, " with ", ptime_t,
+  " for every country, sorted by the ", ptime_t, " value.")), '
+<div class="chart-pair">
+<div class="chart-card"><div class="chart-card-title">Country trajectories ', ptime_0, '–', ptime_t, '</div>
+<div class="chart-wrap" style="height:360px"><canvas id="trajectoryChart"></canvas></div>
+<div class="legend-row" id="clusterLegend"></div></div>
+<div class="chart-card"><div class="chart-card-title">', ptime_0, ' vs ', ptime_t, ' (sorted by ', ptime_t, ' value)</div>
+<div class="chart-wrap" style="height:', max(360, 14 * length(sele_ms) + 60), 'px"><canvas id="barChart"></canvas></div></div>
+</div>', narrative(narr_traj), '</div>')
+```
+
+```{r sec-average}
+sec <- sec + 1
+emit(section_open(sec, paste(aggregation, "unweighted average"), paste0(
+  "Unweighted average (solid line) and median (dashed) across the ", length(sele_ms), " ", unit_word,
+  ", with the shaded band showing mean \u00b1 1 standard deviation. The green and red lines follow the best and worst ",
+  "performer in each year, labelled where the country changes. For a ", policy_target, " indicator, ",
+  if (better_if_up) "an upward" else "a downward", " movement is an improvement. Hover for the values of every year.")), '
+<div class="chart-wrap" style="margin-top:1.5rem;height:300px"><canvas id="avgChart"></canvas></div>
+<div class="result-row">',
+result_item(paste0("Average ", ptime_0), fmt(avg[1]), avg_cls),
+result_item(paste0("Average ", ptime_t), fmt(avg[nYrs]), avg_cls),
+result_item("delta change", sgn(diffeAve), avg_cls),
+result_item("Direction", cap1(labelAveDelta), avg_cls, TRUE),
+result_item("Upward/downward (SD)", esc(label_codi_sd), cls_of(label_codi_sd), TRUE),
+result_item("Upward/downward (CV)", esc(label_codi_cv), cls_of(label_codi_cv), TRUE),
+'</div>', narrative(narr_avg), '</div>')
+```
+
+```{r sec-beta, eval=semaforo$beta}
+sec <- sec + 1
+if (beta_ok) {
+  emit(section_open(sec, "Beta convergence", paste0(
+    "Beta convergence asks whether countries with lower initial values grow faster (catching-up). Each point is a country: ",
+    "average annual log-growth ", ptime_0, "–", ptime_t, " against the log of the ", ptime_0,
+    " value; the gold line is the fitted regression. A negative slope indicates convergence.")), '
+<div class="chart-wrap" style="margin-top:1.5rem;height:320px"><canvas id="betaChart"></canvas></div>
+<div class="result-row">',
+  result_item("Beta coefficient", sgn(beta1, 4), cls_of(label_beta)),
+  result_item("p-value", paste(fmt(beta_p, 3), beta_stars), if (beta_sig) cls_of(label_beta) else "mixed"),
+  result_item("Adj. R²", fmt(betaRes$res$adj.r.squared, 3), "mixed"),
+  result_item(paste0("Result (", ptime_t, " vs ", ptime_0, ")"), cap1(label_beta), cls_of(label_beta), TRUE),
+  '</div><p class="note">Significance: *** p&lt;0.01, ** p&lt;0.05, * p&lt;0.1. Following the package convention, the sign of Beta determines the label; significance is reported alongside.</p>',
+  narrative(narr_beta), '</div>')
+} else {
+  emit(section_open(sec, "Beta convergence", esc(beta_msg)), '</div>')
+}
+```
+
+```{r sec-sigma, eval=semaforo$sigma}
+sec <- sec + 1
+emit(section_open(sec, "Sigma convergence", paste0(
+  "Sigma convergence tracks dispersion across countries. The standard deviation measures absolute dispersion; ",
+  "the coefficient of variation divides it by the mean, making it comparable across indicators. A decrease over the period means convergence.")), '
+<div class="chart-pair">
+<div class="chart-card"><div class="chart-card-title">Standard deviation</div><div class="chart-wrap" style="height:210px"><canvas id="sigmaSDChart"></canvas></div></div>
+<div class="chart-card"><div class="chart-card-title">Coefficient of variation (%)</div><div class="chart-wrap" style="height:210px"><canvas id="sigmaCVChart"></canvas></div></div>
+</div>
+<div class="chart-card" style="margin-top:1.5rem"><div class="chart-card-title">Distribution of ', unit_word, ' by year</div>
+<div class="chart-wrap" style="height:320px"><canvas id="boxChart"></canvas></div>
+<div class="legend-row">
+<div class="legend-item"><div class="legend-swatch" style="background:rgba(27,63,114,.15);border:1px solid #1B3F72"></div>Box: middle 50% (Q1\u2013Q3), line = median</div>
+<div class="legend-item"><div class="legend-swatch" style="background:#c8a951;transform:rotate(45deg);width:8px;height:8px"></div>Mean</div>
+<div class="legend-item">Whiskers: furthest values within 1.5 \u00d7 IQR; labelled dots lie outside them</div>
+<div class="legend-item">Dot colour: quintile cluster in ', ptime_0, '</div>
+</div></div>
+<div class="result-row">',
+result_item(paste("SD", ptime_0), fmt(sd0, 3), cls_of(label_sigmaSD)),
+result_item(paste("SD", ptime_t), fmt(sdT, 3), cls_of(label_sigmaSD)),
+result_item("SD result", cap1(label_sigmaSD), cls_of(label_sigmaSD), TRUE),
+result_item(paste("CV", ptime_0), fmt(cv0, 3), cls_of(label_sigmaCV)),
+result_item(paste("CV", ptime_t), fmt(cvT, 3), cls_of(label_sigmaCV)),
+result_item("CV result", cap1(label_sigmaCV), cls_of(label_sigmaCV), TRUE),
+'</div>', narrative(narr_sigma), '</div>')
+```
+
+```{r sec-delta, eval=semaforo$delta}
+sec <- sec + 1
+emit(section_open(sec, "Delta convergence", paste0(
+  "Delta convergence sums each country's distance from the best performer of the year (the ",
+  if (better_if_up) "highest" else "lowest", " value). A decrease means countries are, overall, getting closer to the frontier.")), '
+<div class="chart-wrap" style="margin-top:1.5rem;height:220px"><canvas id="deltaChart"></canvas></div>
+<div class="result-row">',
+result_item(paste("Delta", ptime_0), fmt(delta0, 1), cls_of(label_delta)),
+result_item(paste("Delta", ptime_t), fmt(deltaT, 1), cls_of(label_delta)),
+result_item("Change", sgn(deltaT - delta0, 1), cls_of(label_delta)),
+result_item("Result", cap1(label_delta), cls_of(label_delta), TRUE),
+'</div>', narrative(narr_delta), '</div>')
+```
+
+```{r sec-gamma, eval=semaforo$gamma}
+sec <- sec + 1
+emit(section_open(sec, "Gamma convergence", paste0(
+  "Gamma convergence measures rank mobility with Kendall's index of rank concordance across all years in the window. ",
+  "It ranges from 0 to 1: values close to 1 mean country rankings barely changed; lower values mean more reordering.")), '
+<div class="result-row">',
+result_item("Kendall index (KI)", fmt(KI, 3), "mixed"),
+result_item("Reading", cap1(gamma_band), "mixed", TRUE),
+result_item("Reference year", ptime_0, "mixed"),
+result_item("End year", ptime_t, "mixed"),
+'</div><p class="note">Mobility bands (KI >= 0.9 low, 0.7–0.9 moderate, &lt; 0.7 high) are descriptive and not part of the convergEU package.</p>',
+narrative(narr_gamma), '</div>')
+```
+
+```{r sec-ms}
+sec <- sec + 1
+emit(section_open(sec, dyn_title, paste0(
+  "Aggregate measures can hide very different stories. The patterns below are the 59 convergEU patterns (",
+  "<code>ms_pattern_59()</code>): C = converging to the ", esc(aggregation), " average, D = diverging, S = same gap. ",
+  "Arrows show the direction of the ", unit_one, " (first, black) and of the average (second, blue). ",
+  "Green and red cells mark upward convergence and downward divergence for this <strong>", policy_target,
+  "</strong> indicator. Hover any cell for the values behind it.")),
+  '<div class="sub-label">Patterns by year', if (!big_n) paste0(" \ &nbsp; rows sorted by the ", ptime_0, "\u2013", ptime_t, " pattern") else
+    paste0(" \ &nbsp; number of ", unit_many, " in each group"), '</div>', pm_html, '
+<div class="legend-row">
+<div class="legend-item"><div class="legend-swatch" style="background:#2d6a4f"></div>Upward convergence (dark)</div>
+<div class="legend-item"><div class="legend-swatch" style="background:#a7d7b8"></div>Upward convergence (light)</div>
+<div class="legend-item"><div class="legend-swatch" style="background:#f2a7a7"></div>Downward divergence (light)</div>
+<div class="legend-item"><div class="legend-swatch" style="background:#9b2226"></div>Downward divergence (dark)</div>
+<div class="legend-item"><b style="color:#1a1916">\u2191</b><b style="color:#2a6fdb">\u2191</b>&nbsp;', unit_one, ' / average rising; \u2193 falling; \u2192 flat</div>
+</div>
+<p class="note">Pattern pictures for all 59 codes are in the methodological appendix.</p>
+<div class="sub-label">Direction and convergence, ', ptime_0, '\u2013', ptime_t, ' (own change interpreted for a ', policy_target, ' indicator)</div>',
+  dg_html, '
+<div class="sub-label">Gap to the ', esc(aggregation), ' average, ', ptime_0, ' \u2192 ', ptime_t,
+  ' (positive = better than the average)</div>
+<div class="chart-wrap" style="height:', 18 * nrow(ga) + 80, 'px"><canvas id="gapChart"></canvas></div>
+<div class="legend-row">
+<div class="legend-item"><div class="legend-swatch" style="background:#2d6a4f"></div>', unit_one, ' improved</div>
+<div class="legend-item"><div class="legend-swatch" style="background:#9b2226"></div>', unit_one, ' worsened</div>
+<div class="legend-item">\ &nbsp; start (', ptime_0, ') \u2192 arrow head (', ptime_t, '); arrows pointing towards 0 = closing the gap</div>
+</div>', if (nzchar(ga_note)) paste0('<p class="note">', ga_note, '</p>') else "",
+  narrative(narr_ms), '</div>')
+```
+
+```{r maps-prep}
+# ---------- quintile maps: data + geometry -----------------------------------
+map_ok  <- FALSE
+map_msg <- NULL
+map_bbox <- c(xmin = 2550000, xmax = 6600000, ymin = 1380000, ymax = 5350000)  # EPSG:3035
+small_area_km2 <- 3000          # units smaller than this also get a dot so they stay visible
+change_levels <- c("-2 or more", "-1", "No change", "+1", "+2 or more")
+change_cols   <- c("#e66101", "#fdb863", "#f2efe6", "#92c5de", "#3584ac")
+cluster_cols  <- c("#9b2226", "#e07a5f", "#c8a951", "#81b29a", "#2d6a4f")
+
+if (is.na(unit_level)) {
+  map_msg <- "Maps are drawn only for NUTS0 (2-letter) or NUTS2 (4-letter) codes."
+} else if (!requireNamespace("sf", quietly = TRUE) || !requireNamespace("ggplot2", quietly = TRUE)) {
+  map_msg <- "Maps need the 'sf' and 'ggplot2' packages."
+} else {
+  geo_year  <- if (unit_level == 0L) 2016 else if (grepl("2024", params$memStates)) 2024 else 2021
+  geo_units <- get_fiche_geo(unit_level, geo_year)
+  geo_ctry  <- if (unit_level == 0L) geo_units else get_fiche_geo(0, 2016)
+  if (is.null(geo_units) || is.null(geo_ctry)) {
+    map_msg <- "Map boundaries could not be found or downloaded (see make_fiche_assets.R to bundle them)."
+  }
+}
+
+if (is.null(map_msg)) {
+  d_chg <- clT - cl0                      # positive = moved to a better quintile
+  chg_cat <- cut(d_chg, c(-Inf, -2, -1, 0, 1, Inf), labels = change_levels, right = TRUE)
+  chg_cat <- factor(as.character(chg_cat), levels = change_levels)
+  unit_name <- ms_names$MS[match(sele_ms, ms_names$codeMS)]
+  map_tb <- tibble::tibble(code = sele_ms, y0 = unname(y0), yT = unname(yT),
+                           cl0 = unname(cl0), clT = unname(clT), d_chg = unname(d_chg),
+                           chg = chg_cat)
+
+  units <- dplyr::inner_join(geo_units, map_tb, by = "code")
+  nm_data <- unit_name[match(units$code, sele_ms)]          # names from convergEU_glb(), if any
+  units$name <- ifelse(is.na(nm_data) | nm_data == units$code, units$name, nm_data)
+  no_geom <- setdiff(sele_ms, units$code)
+
+  if (nrow(units) == 0) {
+    map_msg <- "None of the codes in the data match the map boundaries."
+  } else {
+    cen <- suppressWarnings(sf::st_point_on_surface(units))
+    xy  <- sf::st_coordinates(cen)
+    outside <- units$code[xy[, 1] < map_bbox["xmin"] | xy[, 1] > map_bbox["xmax"] |
+                          xy[, 2] < map_bbox["ymin"] | xy[, 2] > map_bbox["ymax"]]
+    small <- cen[as.numeric(sf::st_area(units)) / 1e6 < small_area_km2 & !(units$code %in% outside), ]
+
+    tip_val <- function(code, name, cl, val, yr) paste0(
+      "<b>", esc(name), "</b> (", code, ")<br>Cluster ", cl, if (cl == 5) " – top" else if (cl == 1) " – lagging" else "",
+      "<br>Value ", yr, ": ", fmt(val))
+    units$tip0 <- mapply(tip_val, units$code, units$name, units$cl0, units$y0, ptime_0)
+    units$tipT <- mapply(tip_val, units$code, units$name, units$clT, units$yT, ptime_t)
+    units$tipC <- paste0("<b>", vapply(units$name, esc, ""), "</b> (", units$code, ")<br>Cluster ",
+                         units$cl0, " → ", units$clT, " (", as.character(units$chg), ")")
+    small <- dplyr::left_join(small[, "code"], sf::st_drop_geometry(units[, c("code", "tip0", "tipT", "tipC")]), by = "code")
+    small <- dplyr::left_join(small, map_tb, by = "code")
+    map_ok <- TRUE
+  }
+}
+
+has_giraffe <- requireNamespace("ggiraph", quietly = TRUE)
+
+build_map <- function(fill_var, tip_var, pal, levels_) {
+  gi <- has_giraffe
+  units$fill_ <- factor(as.character(units[[fill_var]]), levels = levels_)
+  small$fill_ <- factor(as.character(small[[fill_var]]), levels = levels_)
+  units$tip_  <- units[[tip_var]]; small$tip_ <- small[[tip_var]]
+  poly <- if (gi) ggiraph::geom_sf_interactive(
+            data = units, ggplot2::aes(fill = fill_, tooltip = tip_, data_id = code),
+            colour = "white", linewidth = 0.15) else
+          ggplot2::geom_sf(data = units, ggplot2::aes(fill = fill_), colour = "white", linewidth = 0.15)
+  dots <- if (nrow(small) == 0) NULL else if (gi) ggiraph::geom_sf_interactive(
+            data = small, ggplot2::aes(fill = fill_, tooltip = tip_, data_id = code),
+            shape = 21, size = 1.9, stroke = 0.35, colour = "#1a1916") else
+          ggplot2::geom_sf(data = small, ggplot2::aes(fill = fill_), shape = 21, size = 1.9,
+                           stroke = 0.35, colour = "#1a1916")
+  borders <- if (unit_level == 2L) ggplot2::geom_sf(data = geo_ctry, fill = NA, colour = "#7a7772", linewidth = 0.2) else NULL
+  ggplot2::ggplot() +
+    ggplot2::geom_sf(data = geo_ctry, fill = "#e4e0d7", colour = "white", linewidth = 0.15) +
+    poly + borders + dots +
+    ggplot2::scale_fill_manual(values = stats::setNames(pal, levels_), drop = FALSE,
+                               na.value = "#cfcbc2", guide = "none") +
+    ggplot2::coord_sf(crs = 3035, xlim = map_bbox[c("xmin", "xmax")], ylim = map_bbox[c("ymin", "ymax")],
+                      expand = FALSE, datum = NA) +
+    ggplot2::theme_void() +
+    ggplot2::theme(plot.background = ggplot2::element_rect(fill = "#faf9f6", colour = NA),
+                   plot.margin = ggplot2::margin(0, 0, 0, 0))
+}
+
+map_asp <- unname((map_bbox["ymax"] - map_bbox["ymin"]) / (map_bbox["xmax"] - map_bbox["xmin"]))
+# file name used by the map's own "save as PNG" toolbar button
+map_png_name <- function(what) gsub("[^A-Za-z0-9_.-]", "_",
+  paste(indicaT, aggregation, paste0(ptime_0, "-", ptime_t), what, sep = "_"))
+render_map <- function(p, name = "map") {
+  if (has_giraffe) {
+    ggiraph::girafe(ggobj = p, width_svg = 5, height_svg = 5 * map_asp, options = list(
+      ggiraph::opts_hover(css = "stroke:#1a1916;stroke-width:1.4px;"),
+      ggiraph::opts_hover_inv(css = "opacity:0.6;"),
+      ggiraph::opts_tooltip(css = paste0("background:#1a1916;color:#fff;padding:5px 9px;border-radius:4px;",
+                                         "font:12px system-ui,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;"),
+                            use_fill = FALSE, opacity = 0.95),
+      ggiraph::opts_selection(type = "none"),
+      ggiraph::opts_toolbar(saveaspng = TRUE, pngname = map_png_name(name)),
+      ggiraph::opts_sizing(rescale = TRUE, width = 1)))
+  } else {
+    tmp <- tempfile(fileext = ".png")
+    ggplot2::ggsave(tmp, p, width = 5, height = 5 * map_asp, dpi = 220, bg = "#faf9f6")
+    htmltools::HTML(paste0('<img alt="map" src="', knitr::image_uri(tmp), '">'))
+  }
+}
+```
+
+```{r sec-maps}
+sec <- sec + 1
+map_head <- paste0('<div class="section-header"><span class="section-num">', sprintf("%02d", sec),
+                   '</span><h2 class="section-title">Quintile movement over time</h2></div>')
+if (!map_ok) {
+  emit('<div class="section">', map_head, '<p class="intro">', esc(map_msg), '</p>', trans_html, '</div>')
+} else {
+  p_map0 <- build_map("cl0", "tip0", cluster_cols, as.character(1:5))
+  p_mapT <- build_map("clT", "tipT", cluster_cols, as.character(1:5))
+  p_mapC <- build_map("chg", "tipC", change_cols, change_levels)
+  m0 <- render_map(p_map0, paste0("map_cluster_", ptime_0))
+  mT <- render_map(p_mapT, paste0("map_cluster_", ptime_t))
+  mC <- render_map(p_mapC, "map_change")
+
+  sw <- function(col, lab) paste0('<div class="legend-item"><div class="legend-swatch" style="background:', col,
+                                  ';border:.5px solid rgba(0,0,0,.15)"></div>', lab, '</div>')
+  leg_cl  <- paste0('<div class="legend-row">', paste0(mapply(sw, cluster_cols, fiche$clusterNames), collapse = ""), '</div>')
+  leg_chg <- paste0('<div class="legend-row" style="justify-content:center">',
+                    paste0(mapply(sw, change_cols, change_levels), collapse = ""), '</div>')
+
+  n_up <- sum(d_chg > 0); n_dn <- sum(d_chg < 0); n_eq <- sum(d_chg == 0)
+  big_up <- names(d_chg)[d_chg >= 2]; big_dn <- names(d_chg)[d_chg <= -2]
+  narr_map <- paste0(
+    "Between ", ptime_0, " and ", ptime_t, ", ", n_up, " ", unit_word, " moved to a better quintile, ", n_dn,
+    " to a worse one and ", n_eq, " stayed in the same quintile. ",
+    if (length(big_up)) paste0("Jumps of two or more quintiles upwards: ", lst(big_up, 10), ". ") else "",
+    if (length(big_dn)) paste0("Falls of two or more quintiles: ", lst(big_dn, 10), ". ") else "",
+    "Quintiles are relative positions: a ", unit_one,
+    " can improve its value and still drop a quintile if others improved faster.")
+
+  notes <- c(
+    if (length(outside)) paste0("Not visible in the map frame (outermost regions): ", paste(sort(outside), collapse = ", "), "."),
+    if (length(no_geom)) paste0("No boundary found for: ", paste(sort(no_geom), collapse = ", "), "."),
+    paste0("Ties are kept in the same quintile, so groups can be uneven. ",
+           if (nrow(small)) "Dots mark small units so they stay visible. " else "",
+           "Boundaries: © EuroGeographics for the administrative boundaries (GISCO, NUTS ",
+           geo_year, ", 1:60M).")
+  )
+
+  htmltools::tagList(htmltools::div(class = "section",
+    htmltools::HTML(paste0(map_head, '<p class="intro">Each ', unit_one,
+      ' is coloured by its quintile cluster (cluster 5 = best performers for this ', policy_target,
+      ' indicator) at the start and end of the period; the third map shows how many quintiles it moved. ',
+      if (has_giraffe) "Hover over a map for names and values." else "", '</p>')),
+    htmltools::div(class = "map-grid",
+      htmltools::div(class = "map-card", htmltools::div(class = "chart-card-title", paste("Quintile cluster in", ptime_0)), m0),
+      htmltools::div(class = "map-card", htmltools::div(class = "chart-card-title", paste("Quintile cluster in", ptime_t)), mT)),
+    htmltools::HTML(leg_cl),
+    htmltools::div(class = "map-wide",
+      htmltools::div(class = "map-card",
+        htmltools::div(class = "chart-card-title", paste0("Change in quintile, ", ptime_0, "–", ptime_t)), mC,
+        htmltools::HTML(leg_chg))),
+    htmltools::HTML(paste0('<p class="map-note">', paste(notes, collapse = " "), '</p>', trans_html, narrative(narr_map)))
+  ))
+}
+```
+
+```{r sec-summary}
+sec <- sec + 1
+row_html <- function(name, desc, stat, change, result) {
+  paste0('<tr><td><span class="measure-name">', name, '</span><br><span class="measure-desc">', desc,
+         '</span></td><td>', stat, '</td><td>', change, '</td><td><span class="r-', cls_of(result), '">',
+         cap1(result), '</span></td></tr>')
+}
+rows <- c(
+  row_html("Mean", "Unweighted average", paste(fmt(avg[1]), "→", fmt(avg[nYrs])), sgn(diffeAve),
+           if (labelAveDelta == "unchanged") "unchanged" else labelAveDelta),
+  row_html("Upward convergence (SD)", "Mean + absolute dispersion", "", "", tolower(label_codi_sd)),
+  row_html("Upward convergence (CV)", "Mean + relative dispersion", "", "", tolower(label_codi_cv)),
+  if (beta_ok) row_html("Beta convergence", "Catching-up dynamics", paste0("Beta = ", sgn(beta1, 4)),
+                        paste0("p = ", fmt(beta_p, 3), " ", beta_stars),
+                        paste0(label_beta, if (!beta_sig) " (n.s.)" else "")),
+  if (semaforo$sigma) row_html("Sigma — standard deviation", "Absolute dispersion",
+                               paste(fmt(sd0, 3), "→", fmt(sdT, 3)), sgn(sdT - sd0, 3), label_sigmaSD),
+  if (semaforo$sigma) row_html("Sigma — coefficient of variation", "Relative dispersion",
+                               paste(fmt(cv0, 3), "→", fmt(cvT, 3)), sgn(cvT - cv0, 3), label_sigmaCV),
+  if (semaforo$delta) row_html("Delta convergence", "Distance from best performer",
+                               paste(fmt(delta0, 1), "→", fmt(deltaT, 1)), sgn(deltaT - delta0, 1), label_delta),
+  if (semaforo$gamma) row_html("Gamma convergence", "Rank mobility (Kendall)", paste0("KI = ", fmt(KI, 3)), "", gamma_band)
+)
+emit(section_open(sec, "Convergence summary", paste0("All measures for ", ptime_0, "–", ptime_t, ".")),
+     '<table class="measure-table"><thead><tr><th>Measure</th><th>Statistic</th><th>Change</th><th>Result</th></tr></thead><tbody>',
+     paste(rows, collapse = ""), '</tbody></table></div>')
+```
+
+```{r appendix}
+patt_imgs <- vapply(c("gg_patt_conv_annotated.png", "gg_patt_div_annotated.png", "gg_patt_same_annotated.png"),
+                    find_asset, "")
+patt_legend_html <- paste0('<div class="method-block patt-legend"><h4>The 59 convergence patterns</h4>',
+  '<p>Each code compares the change of a ', unit_one, ' (black) with the change of the average (blue) between two years. ',
+  'C1\u2013C20: the absolute gap narrows; D1\u2013D20: it widens; S1\u2013S19: it stays the same. ',
+  'Which patterns count as upward convergence or downward divergence depends on whether the indicator is highBest or lowBest.</p>',
+  paste0(vapply(patt_imgs[!is.na(patt_imgs)], function(f) paste0('<img alt="pattern legend" src="', knitr::image_uri(f), '">'), ""),
+         collapse = ""), '</div>')
+emit('
+<div class="appendix">
+<div class="appendix-title">Methodological appendix</div>
+<div class="method-block"><h4>Conceptual framework</h4>
+<p>This fiche applies the Eurofound (2018) framework for upward convergence. Upward convergence is the process in which Member States improve their performance on an outcome together with a decrease in disparities among them. Because no single measure captures every aspect of convergence, several complementary measures are reported.</p></div>
+<div class="method-block"><h4>Upward and downward convergence</h4>
+<p>The period is classified by combining the direction of the unweighted mean (improving or worsening, given the indicator type) with the change in dispersion (falling = convergence). <em>Strict</em> means every country moved in the direction of the mean; <em>weak</em> means only the mean did.</p></div>
+<div class="method-block"><h4>Beta convergence</h4>
+<p>Cross-sectional regression of average annual log-growth on the log initial value. A negative coefficient indicates catching-up.</p>
+<div class="formula-box">τ<sup>-1</sup> [ln(y<sub>m,t+τ</sub>) - ln(y<sub>m,t</sub>)] = β<sub>0</sub> + β<sub>1</sub> ln(y<sub>m,t</sub>) + ε<sub>m,t</sub></div>
+<p>where <em>m</em> is the Member State, <em>t</em> the reference year and τ the length of the window.</p></div>
+<div class="method-block"><h4>Sigma convergence</h4>
+<p>Population standard deviation (absolute dispersion) and coefficient of variation (relative dispersion) across Member States.</p>
+<div class="formula-box">s<sub>t</sub> = √[ n<sup>-1</sup> Σ<sub>m</sub> (y<sub>m,t</sub> - ȳ<sub>t</sub>)² ] &emsp;&emsp; CV<sub>t</sub> = 100 · s<sub>t</sub> / ȳ<sub>t</sub></div></div>
+<div class="method-block"><h4>Delta convergence</h4>
+<p>Sum of distances from the best performer in each year.</p>
+<div class="formula-box">Δ<sub>t</sub> = Σ<sub>m</sub> | y<sub>t</sub><sup>(best)</sup> - y<sub>m,t</sub> |</div></div>
+<div class="method-block"><h4>Gamma convergence</h4>
+<p>Kendall index of rank concordance over all years of the window, from 0 (complete reordering) to 1 (identical rankings). It describes mobility, not direction.</p></div>
+<div class="method-block"><h4>Quintiles and Member State patterns</h4>
+<p>Countries are grouped into quintiles each year (cluster 5 = best performers whatever the indicator type). Tied values are kept in the same quintile, so groups can be uneven when ties straddle a boundary. Patterns compare each country\'s change with the change of the average over the first and last year (convergEU 59-pattern classification, <code>ms_pattern_59()</code>).</p></div>
+', patt_legend_html, '
+<div class="method-block" style="margin-bottom:0"><h4>Indicator direction</h4>
+<p>This indicator is treated as an indicator with <strong>', policy_target, '</strong>: ', if (better_if_up) "higher" else "lower",
+' values represent better performance, and all labels are interpreted accordingly.</p></div>
+</div>
+<div class="fiche-footer">
+<span>convergEU · ', esc(params$auth), ' · ', esc(indicaT), ' · ', esc(aggregation), ' · ', ptime_0, '–', ptime_t, ' · generated ', esc(format(Sys.time(), "%d %B %Y %H:%M")), '</span>
+<button class="footer-btn" onclick="window.print()">Print / PDF</button>
+</div>
+</div>')
+```
+
+```{r charts-js}
+emit('<script>
+const FICHE = ', fiche_json, ';
+(function(){
+if (typeof Chart === "undefined") { console.warn("Chart.js not loaded"); return; }
+const clusterColors = ["#9b2226","#e07a5f","#c8a951","#81b29a","#2d6a4f"];
+const euBlue = "#1B3F72", grid = "rgba(0,0,0,0.05)";
+Chart.defaults.font.family = "\'DM Sans\', system-ui, -apple-system, \'Segoe UI\', Roboto, Arial, sans-serif";
+window.addEventListener("beforeprint", () => { Object.values(Chart.instances).forEach(ch => ch.resize()); });
+window.addEventListener("afterprint",  () => { Object.values(Chart.instances).forEach(ch => ch.resize()); });
+const addDownload = (canvas) => {
+  const wrap = canvas.parentElement; if (!wrap || wrap.dataset.dl) return;
+  wrap.dataset.dl = "1";
+  const b = document.createElement("button"); b.className = "dl-btn"; b.type = "button";
+  b.textContent = "Download"; b.title = "Download this chart as a PNG image";
+  b.onclick = () => {
+    const ch = Chart.getChart(canvas); if (!ch) return;
+    const out = document.createElement("canvas"); out.width = canvas.width; out.height = canvas.height;
+    const ctx = out.getContext("2d"); ctx.fillStyle = "#faf9f6"; ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(canvas, 0, 0);
+    const a = document.createElement("a");
+    a.download = (FICHE.indicator + "_" + FICHE.aggregation + "_" + FICHE.t0 + "-" + FICHE.tT + "_" + canvas.id + ".png").replace(/[^A-Za-z0-9_.-]/g, "_");
+    a.href = out.toDataURL("image/png"); document.body.appendChild(a); a.click(); a.remove();
+  };
+  const row = document.createElement("div"); row.className = "dl-row";
+  row.appendChild(b); wrap.insertAdjacentElement("afterend", row);
+};
+Chart.defaults.font.size = 11;
+Chart.defaults.color = "#4a4843";
+const years = FICHE.years, C = FICHE.countries;
+const fmt = (v,d) => (v===null||v===undefined) ? "n.a." : Number(v).toFixed(d===undefined?2:d);
+const baseOpts = (ytitle, extra) => Object.assign({
+  responsive:true, maintainAspectRatio:false, animation:false,
+  plugins:{legend:{display:false}},
+  scales:{
+    x:{type:"linear", min:years[0], max:years[years.length-1],
+       ticks:{stepSize:1, callback:v=>String(v), autoSkip:true, maxRotation:45}, grid:{color:grid}},
+    y:{title:{display:!!ytitle, text:ytitle}, grid:{color:grid}}
+  }}, extra||{});
+const xy = (arr) => arr.map((v,i)=>({x:years[i], y:v}));
+const el = id => document.getElementById(id);
+
+/* 1. trajectories */
+if (el("trajectoryChart")) {
+  const ds = C.map(c => ({label:c.code, data:xy(c.series), cl:c.cl0,
+    borderColor:clusterColors[c.cl0-1], backgroundColor:clusterColors[c.cl0-1],
+    borderWidth:1.3, pointRadius:0, pointHoverRadius:3, tension:0.25}));
+  const opts = baseOpts(FICHE.indicator);
+  opts.layout = {padding:{right:24}};
+  opts.interaction = {mode:"nearest", intersect:false};
+  opts.plugins.tooltip = {callbacks:{title:it=>it[0].dataset.label, label:it=>it.parsed.x+": "+fmt(it.parsed.y)}};
+  const chart = new Chart(el("trajectoryChart"), {type:"line", data:{datasets:ds}, options:opts,
+    plugins:[{id:"endLabels", afterDatasetsDraw(ch){
+      const ctx = ch.ctx; ctx.save(); ctx.font = "9px \'DM Sans\', sans-serif"; ctx.textAlign = "left";
+      ch.data.datasets.forEach((d,i)=>{ const m = ch.getDatasetMeta(i); if (!ch.isDatasetVisible(i)) return;
+        const p = m.data[m.data.length-1]; if (!p) return; ctx.fillStyle = d.borderColor; ctx.fillText(d.label, p.x+3, p.y+3); });
+      ctx.restore(); }}]});
+  const leg = el("clusterLegend"), hidden = {};
+  FICHE.clusterNames.forEach((nm,k)=>{
+    const it = document.createElement("div"); it.className = "legend-item"; it.style.cursor = "pointer";
+    it.innerHTML = \'<div class="legend-swatch" style="background:\'+clusterColors[k]+\'"></div>\'+nm;
+    it.onclick = () => { hidden[k] = !hidden[k]; it.style.opacity = hidden[k] ? 0.35 : 1;
+      chart.data.datasets.forEach((d,i)=>{ if (d.cl===k+1) chart.setDatasetVisibility(i, !hidden[k]); }); chart.update(); };
+    leg.appendChild(it); });
+}
+
+/* 2. t0 vs tT bars */
+if (el("barChart")) {
+  const s = [...C].sort((a,b)=>b.tT-a.tT);
+  new Chart(el("barChart"), {type:"bar", data:{labels:s.map(c=>c.code), datasets:[
+      {label:String(FICHE.t0), data:s.map(c=>c.t0), backgroundColor:"rgba(27,63,114,0.25)", borderColor:"rgba(27,63,114,0.5)", borderWidth:0.8},
+      {label:String(FICHE.tT), data:s.map(c=>c.tT), backgroundColor:"rgba(27,63,114,0.75)", borderColor:"rgba(27,63,114,0.95)", borderWidth:0.8}]},
+    options:{indexAxis:"y", responsive:true, maintainAspectRatio:false, animation:false,
+      plugins:{legend:{position:"top", labels:{boxWidth:12}}, tooltip:{callbacks:{label:it=>it.dataset.label+": "+fmt(it.raw)}}},
+      scales:{x:{beginAtZero:false, grid:{color:grid}}, y:{ticks:{autoSkip:false, font:{size:10}}, grid:{display:false}}}}});
+}
+
+/* 3. average: mean, median, +-1 SD band, best and worst performers */
+if (el("avgChart")) {
+  const S = FICHE.stats, hb = FICHE.higherBetter;
+  const lo = FICHE.avg.map((m,i)=>m-FICHE.sd[i]), hi = FICHE.avg.map((m,i)=>m+FICHE.sd[i]);
+  const opts = baseOpts(FICHE.indicator);
+  opts.layout = {padding:{top:6, right:22, left:4}};
+  opts.scales.y.grace = "10%";
+  opts.interaction = {mode:"index", intersect:false};
+  opts.plugins.legend = {display:true, position:"top", labels:{boxWidth:12, filter:it=>!it.text.startsWith("_")}};
+  opts.plugins.tooltip = {filter:it=>!it.dataset.label.startsWith("_"), itemSort:(a,b)=>b.parsed.y-a.parsed.y,
+    callbacks:{title:it=>String(it[0].parsed.x), label:it=>{
+      const i = it.dataIndex, l = it.dataset.label;
+      if (l === "Best performer")  return l+": "+fmt(it.parsed.y)+" ("+S.bestCode[i]+")";
+      if (l === "Worst performer") return l+": "+fmt(it.parsed.y)+" ("+S.worstCode[i]+")";
+      if (l.startsWith("Mean \\u00b1")) return l+": "+fmt(lo[i])+" \\u2013 "+fmt(hi[i]);
+      return l+": "+fmt(it.parsed.y); }}};
+  new Chart(el("avgChart"), {type:"line", data:{datasets:[
+    {label:"_lo", data:xy(lo), borderWidth:0, pointRadius:0, fill:false},
+    {label:"Mean \\u00b1 1 SD", data:xy(hi), borderWidth:0, pointRadius:0, fill:"-1", backgroundColor:"rgba(27,63,114,0.12)"},
+    {label:"Best performer", data:xy(S.best), borderColor:"#2d6a4f", backgroundColor:"#2d6a4f", borderWidth:1.3, pointRadius:2.5},
+    {label:"Worst performer", data:xy(S.worst), borderColor:"#9b2226", backgroundColor:"#9b2226", borderWidth:1.3, pointRadius:2.5},
+    {label:"Median", data:xy(S.median), borderColor:euBlue, borderDash:[5,4], borderWidth:1.4, pointRadius:0, tension:0.25},
+    {label:"Mean", data:xy(FICHE.avg), borderColor:euBlue, backgroundColor:euBlue, borderWidth:2.2, pointRadius:3, tension:0.25}
+  ]}, options:opts, plugins:[{id:"bestWorstLabels", afterDatasetsDraw(ch){
+    const ctx = ch.ctx; ctx.save(); ctx.font = "600 9px system-ui, -apple-system, Segoe UI, Arial, sans-serif"; ctx.textAlign = "center";
+    const label = (di, codes, above) => { if (!ch.isDatasetVisible(di)) return;
+      const m = ch.getDatasetMeta(di); ctx.fillStyle = ch.data.datasets[di].borderColor; ctx.textBaseline = above ? "bottom" : "top";
+      m.data.forEach((p,i)=>{ if (i===0 || i===codes.length-1 || codes[i]!==codes[i-1]) ctx.fillText(codes[i], p.x, p.y + (above ? -5 : 5)); }); };
+    label(2, S.bestCode, hb); label(3, S.worstCode, !hb); ctx.restore(); }}]});
+}
+
+/* 9. boxplots by year, with countries as dots */
+if (el("boxChart")) {
+  const S = FICHE.stats, half = 0.27;
+  const jit = k => { const x = Math.sin(k*12.9898)*43758.5453; return (x - Math.floor(x) - 0.5)*0.34; };
+  const P = []; C.forEach((c,ci)=>c.series.forEach((v,i)=>P.push({x:years[i]+jit(ci*31+i+1), y:v, code:c.code, cl:c.cl0, i:i})));
+  const isOut = p => p.y < S.wlo[p.i] || p.y > S.whi[p.i];
+  const opts = baseOpts(FICHE.indicator);
+  opts.scales.x.min = years[0]-0.6; opts.scales.x.max = years[years.length-1]+0.6;
+  opts.scales.x.ticks = {stepSize:1, autoSkip:true, maxRotation:45, callback:v=>Number.isInteger(v) ? String(v) : ""};
+  opts.scales.x.grid = {display:false};
+  opts.scales.y.grace = "4%";
+  opts.interaction = {mode:"nearest", intersect:false};
+  opts.plugins.tooltip = {callbacks:{
+    title:it=>{ const p = P[it[0].dataIndex]; return p.code+" \\ &nbsp; "+years[p.i]; },
+    label:it=>"Value: "+fmt(it.parsed.y),
+    footer:it=>{ const i = P[it[0].dataIndex].i; return [
+      "Median "+fmt(S.median[i])+" \\ &nbsp; Q1\\u2013Q3 "+fmt(S.q1[i])+"\\u2013"+fmt(S.q3[i]),
+      "Whiskers "+fmt(S.wlo[i])+"\\u2013"+fmt(S.whi[i])+" \\ &nbsp; mean "+fmt(FICHE.avg[i])]; }}};
+  new Chart(el("boxChart"), {type:"scatter", data:{datasets:[{data:P.map(p=>({x:p.x, y:p.y})),
+      backgroundColor:P.map(p=>clusterColors[p.cl-1]+(isOut(p) ? "ee" : "88")),
+      borderColor:P.map(p=>isOut(p) ? "#1a1916" : "transparent"), borderWidth:P.map(p=>isOut(p) ? 0.8 : 0),
+      pointRadius:P.map(p=>isOut(p) ? 3.6 : 2.6), pointHoverRadius:4.5}]},
+    options:opts, plugins:[{id:"boxes",
+      beforeDatasetsDraw(ch){
+        const ctx = ch.ctx, xs = ch.scales.x, ys = ch.scales.y; ctx.save();
+        years.forEach((yr,i)=>{
+          const xl = xs.getPixelForValue(yr-half), xr = xs.getPixelForValue(yr+half), xc = xs.getPixelForValue(yr), cap = (xr-xl)*0.22;
+          const q1 = ys.getPixelForValue(S.q1[i]), q3 = ys.getPixelForValue(S.q3[i]), md = ys.getPixelForValue(S.median[i]);
+          const wl = ys.getPixelForValue(S.wlo[i]), wh = ys.getPixelForValue(S.whi[i]);
+          ctx.strokeStyle = "#1B3F72"; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(xc,wh); ctx.lineTo(xc,q3); ctx.moveTo(xc,q1); ctx.lineTo(xc,wl);
+          ctx.moveTo(xc-cap,wh); ctx.lineTo(xc+cap,wh); ctx.moveTo(xc-cap,wl); ctx.lineTo(xc+cap,wl); ctx.stroke();
+          ctx.fillStyle = "rgba(27,63,114,0.10)"; ctx.fillRect(xl,q3,xr-xl,q1-q3); ctx.strokeRect(xl,q3,xr-xl,q1-q3);
+          ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(xl,md); ctx.lineTo(xr,md); ctx.stroke();
+        }); ctx.restore(); },
+      afterDatasetsDraw(ch){
+        const ctx = ch.ctx, xs = ch.scales.x, ys = ch.scales.y, m = ch.getDatasetMeta(0); ctx.save();
+        years.forEach((yr,i)=>{ const xc = xs.getPixelForValue(yr), ym = ys.getPixelForValue(FICHE.avg[i]);
+          ctx.fillStyle = "#c8a951"; ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(xc,ym-5); ctx.lineTo(xc+5,ym); ctx.lineTo(xc,ym+5); ctx.lineTo(xc-5,ym); ctx.closePath(); ctx.fill(); ctx.stroke(); });
+        ctx.font = "600 9px system-ui, -apple-system, Segoe UI, Arial, sans-serif"; ctx.fillStyle = "#1a1916"; ctx.textBaseline = "middle";
+        P.forEach((p,k)=>{ if (isOut(p)) { const e = m.data[k]; ctx.fillText(p.code, e.x+5, e.y); } });
+        ctx.restore(); }}]});
+}
+
+/* 4. beta scatter */
+if (el("betaChart") && FICHE.beta) {
+  const P = FICHE.beta.pts, xs = P.map(p=>p.x);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), pad = (x1-x0)*0.05;
+  const line = [x0-pad, x1+pad].map(x=>({x:x, y:FICHE.beta.b0 + FICHE.beta.b1*x}));
+  new Chart(el("betaChart"), {type:"scatter", data:{datasets:[
+      {label:"Countries", data:P.map(p=>({x:p.x, y:p.y})), pointRadius:5.5,
+       backgroundColor:P.map(p=>clusterColors[p.cl-1]+"cc"), borderColor:P.map(p=>clusterColors[p.cl-1]), borderWidth:1},
+      {label:"Beta regression", data:line, type:"line", borderColor:"#c8a951", borderWidth:1.8, pointRadius:0}]},
+    options:{responsive:true, maintainAspectRatio:false, animation:false,
+      plugins:{legend:{display:false}, tooltip:{filter:it=>it.datasetIndex===0,
+        callbacks:{label:it=>{const p=P[it.dataIndex]; return p.code+": ln(y0)="+fmt(p.x,3)+", growth="+fmt(p.y,4);}}}},
+      scales:{x:{title:{display:true, text:"ln("+FICHE.indicator+", "+FICHE.t0+")"}, grid:{color:grid}},
+              y:{title:{display:true, text:"Average annual log-growth "+FICHE.t0+"–"+FICHE.tT}, grid:{color:grid}}}},
+    plugins:[{id:"pointLabels", afterDatasetsDraw(ch){
+      const ctx = ch.ctx, m = ch.getDatasetMeta(0); ctx.save(); ctx.font = "9px \'DM Sans\', sans-serif";
+      m.data.forEach((pt,i)=>{ ctx.fillStyle = clusterColors[P[i].cl-1]; ctx.fillText(P[i].code, pt.x+5, pt.y-4); });
+      ctx.restore(); }}]});
+}
+
+/* 5-6. sigma */
+const simpleLine = (id, vals, colour, ytitle, xs) => { if (!el(id)) return;
+  const pts = (xs||years).map((x,i)=>({x:x, y:vals[i]}));
+  new Chart(el(id), {type:"line", data:{datasets:[{data:pts, borderColor:colour, backgroundColor:colour+"14",
+    fill:true, borderWidth:2, pointRadius:3, pointBackgroundColor:colour, tension:0.25}]},
+    options:Object.assign(baseOpts(ytitle), {plugins:{legend:{display:false},
+      tooltip:{callbacks:{label:it=>fmt(it.parsed.y,3)}}}})}); };
+simpleLine("sigmaSDChart", FICHE.sd, "#9b2226", "Standard deviation");
+simpleLine("sigmaCVChart", FICHE.cv, "#2d6a4f", "CV (%)");
+
+/* 7. delta */
+if (FICHE.delta) simpleLine("deltaChart", FICHE.delta.value, "#9b2226", "Delta", FICHE.delta.time);
+
+/* 8. gap to the average: arrows from t0 to tT */
+if (el("gapChart") && FICHE.gaparrow) {
+  const G = FICHE.gaparrow, n = G.code.length;
+  const col = d => d === "improved" ? "#2d6a4f" : d === "worsened" ? "#9b2226" : "#7a7772";
+  const lim = Math.max(...G.g0.map(Math.abs), ...G.gT.map(Math.abs)) * 1.08 || 1;
+  new Chart(el("gapChart"), {type:"bar",
+    data:{labels:G.code, datasets:[{data:G.code.map((_,i)=>[G.g0[i], G.gT[i]]),
+      backgroundColor:G.dir.map(d=>col(d)+"55"), borderWidth:0, barThickness:3, borderSkipped:false}]},
+    options:{indexAxis:"y", responsive:true, maintainAspectRatio:false, animation:false,
+      plugins:{legend:{display:false}, tooltip:{callbacks:{
+        title:it=>G.name[it[0].dataIndex]+" ("+G.code[it[0].dataIndex]+")",
+        label:it=>{const i=it.dataIndex; return ["Gap "+G.t0+": "+fmt(G.g0[i])+"  \\u2192  "+G.tT+": "+fmt(G.gT[i]),
+          "Own change: "+G.dir[i]+" \\ &nbsp; pattern "+G.lab[i]];}}}},
+      scales:{x:{min:-lim, max:lim, title:{display:true, text:"\\u2190 worse than the average \\ &nbsp; gap (indicator units) \\ &nbsp; better than the average \\u2192"},
+                 grid:{color:ctx=>ctx.tick && ctx.tick.value===0 ? "#4a4843" : grid, lineWidth:ctx=>ctx.tick && ctx.tick.value===0 ? 1.2 : 1}},
+              y:{ticks:{autoSkip:false, font:{size:10}}, grid:{display:false}}}},
+    plugins:[{id:"gapArrows", afterDatasetsDraw(ch){
+      const ctx = ch.ctx, xs = ch.scales.x, m = ch.getDatasetMeta(0);
+      ctx.save();
+      m.data.forEach((bar,i)=>{
+        const y = bar.y, x0 = xs.getPixelForValue(G.g0[i]), x1 = xs.getPixelForValue(G.gT[i]), c = col(G.dir[i]);
+        ctx.strokeStyle = c; ctx.fillStyle = c; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+        ctx.beginPath(); ctx.arc(x0, y, 2.6, 0, 2*Math.PI); ctx.fill();
+        const dx = x1 - x0;
+        if (Math.abs(dx) < 4) { ctx.beginPath(); ctx.moveTo(x1, y-4); ctx.lineTo(x1+4, y); ctx.lineTo(x1, y+4); ctx.lineTo(x1-4, y); ctx.closePath(); ctx.fill(); }
+        else { const s = Math.sign(dx); ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x1 - s*7, y-4); ctx.lineTo(x1 - s*7, y+4); ctx.closePath(); ctx.fill(); }
+      });
+      ctx.restore(); }}]});
+}
+document.querySelectorAll("canvas").forEach(addDownload);
+})();
+</script>')
+```
+
+```{r save-outputs}
+# ---------- analyst outputs: tables, map images, workspace -------------------
+# Only when params$data_res_download is TRUE (go_indica_fi(data_res_download = TRUE)).
+# Default FALSE: nothing but the HTML fiche is written (e.g. for the Shiny app).
+# Written to <outDir>/<outFile>_outputs/ next to the self-contained HTML:
+#   * one CSV per table (UTF-8) and all tables in one .xlsx: with 'openxlsx' it also has a
+#     coloured pattern sheet; otherwise 'writexl' is used (no colours)
+#   * the dynamics displays (pattern matrix, direction x convergence grid, quintile
+#     transitions) as ggplot objects, saved as PNG (300 dpi) and SVG
+#   * the three maps as PNG (300 dpi) and SVG (if 'svglite' is installed)
+#   * <outDir>/<outFile>-workspace.RData with out_packed_list (params, results,
+#     tables and the map ggplot objects), as in previous fiches
+want_outputs <- isTRUE(as.logical(params$data_res_download))
+out_dir_ok <- want_outputs && !is.null(params$outDir) && length(params$outDir) == 1 &&
+  !is.na(params$outDir) && nzchar(params$outDir)
+if (out_dir_ok) {
+  dir.create(params$outDir, recursive = TRUE, showWarnings = FALSE)
+  out_sub <- file.path(params$outDir, paste0(params$outFile, "_outputs"))
+  dir.create(out_sub, recursive = TRUE, showWarnings = FALSE)
+
+  summary_tb <- dplyr::bind_rows(
+    tibble::tibble(measure = "mean", value_t0 = avg[1], value_tT = avg[nYrs], change = diffeAve, result = labelAveDelta),
+    tibble::tibble(measure = "upDo_CoDi (SD)", result = label_codi_sd),
+    tibble::tibble(measure = "upDo_CoDi (CV)", result = label_codi_cv),
+    if (beta_ok) tibble::tibble(measure = "beta", value_tT = beta1, p_value = beta_p, result = label_beta),
+    if (semaforo$sigma) tibble::tibble(measure = c("sigma SD", "sigma CV (%)"), value_t0 = c(sd0, cv0),
+                                       value_tT = c(sdT, cvT), change = c(sdT - sd0, cvT - cv0),
+                                       result = c(label_sigmaSD, label_sigmaCV)),
+    if (semaforo$delta) tibble::tibble(measure = "delta", value_t0 = delta0, value_tT = deltaT,
+                                       change = deltaT - delta0, result = label_delta),
+    if (semaforo$gamma) tibble::tibble(measure = "gamma (Kendall)", value_tT = KI, result = gamma_band))
+
+  pm_lab <- pm; pm_lab[pair_cols] <- lapply(pm[pair_cols], function(k) patt_lab(as.numeric(k)))
+
+  tables <- list(
+    data                = wkDF2,
+    summary             = summary_tb,
+    average_dispersion  = dplyr::mutate(sig, CV_pct = 100 * .data$CV),
+    summary_by_year     = stats::setNames(yr_stats, c(timeName, names(yr_stats)[-1])),
+    beta_points         = if (beta_ok) betaRes$res$workTB else NULL,
+    beta_coefficients   = if (beta_ok) betaRes$res$summary else NULL,
+    delta               = if (semaforo$delta) delta_ts else NULL,
+    quintiles           = dplyr::bind_cols(tibble::tibble(!!timeName := years), as.data.frame(q_mat)),
+    quintile_change     = tibble::tibble(code = sele_ms, name = unit_label(sele_ms), cluster_t0 = unname(cl0),
+                                         cluster_tT = unname(clT), change = unname(clT - cl0)),
+    patterns_yearly_code  = pm,
+    patterns_yearly_label = pm_lab,
+    patterns_first_last = tibble::tibble(code = sele_ms, name = unit_label(sele_ms), pattern_code = unname(fl_code),
+                                         pattern = patt_lab(unname(fl_code)), family = unname(fl_fam),
+                                         highlight = hl_of(unname(fl_code)), own_change = unname(own_dir),
+                                         value_t0 = unname(y0), value_tT = unname(yT)),
+    gap_to_average      = dplyr::rename(ga_full, gap_t0 = "g0", gap_tT = "gT", own_change = "dir", pattern = "lab", highlight = "hl"),
+    gap_sums_demea      = gap)
+  tables <- tables[!vapply(tables, is.null, logical(1))]
+
+  stem <- paste0(params$outFile, "_")
+  for (nm in names(tables)) {
+    utils::write.csv(tables[[nm]], file.path(out_sub, paste0(stem, nm, ".csv")),
+                     row.names = FALSE, fileEncoding = "UTF-8")
+  }
+  # ---- static versions of the dynamics displays --------------------------
+  hl_fill  <- c(up2 = "#2d6a4f", up1 = "#a7d7b8", dn1 = "#f2a7a7", dn2 = "#9b2226", none = "#faf9f6")
+  hl_text  <- c(up2 = "#ffffff", up1 = "#1a1916", dn1 = "#1a1916", dn2 = "#ffffff", none = "#1a1916")
+  hl_names <- c(up2 = "Upward convergence (dark)", up1 = "Upward convergence (light)",
+                dn1 = "Downward divergence (light)", dn2 = "Downward divergence (dark)")
+  wrap_codes <- function(x, per = 4) paste(vapply(split(x, ceiling(seq_along(x) / per)), paste, "",
+                                                  collapse = "  "), collapse = "\n")
+  dyn_theme <- ggplot2::theme_minimal(base_size = 9) +
+    ggplot2::theme(panel.grid = ggplot2::element_blank(),
+                   plot.title = ggplot2::element_text(face = "bold", colour = "#1B3F72", size = 11),
+                   plot.subtitle = ggplot2::element_text(colour = "#4a4843"),
+                   plot.caption = ggplot2::element_text(colour = "#7a7772", hjust = 0, size = 7),
+                   plot.background = ggplot2::element_rect(fill = "white", colour = NA),
+                   plot.title.position = "plot", plot.caption.position = "plot")
+
+  # (1) pattern matrix: one row per unit, one column per pair of years + first/last
+  pair_x <- paste0(years[-nYrs], "\n", years[-1])
+  fl_x   <- paste0(ptime_0, "\u2013", ptime_t, "\noverall")
+  pm_long <- do.call(rbind, lapply(row_order, function(cc) {
+    i <- match(cc, pm$Country)
+    k <- c(vapply(pair_cols, function(cl) as.numeric(pm[[cl]][i]), numeric(1)), unname(fl_code[[cc]]))
+    data.frame(unit = cc, col = c(pair_x, fl_x), k = k, hl = hl_of(k), fam = patt_fam(k), lab = patt_lab(k),
+               ms = arrow_of(c(diff(wkDF2[[cc]]), yT[[cc]] - y0[[cc]])),
+               eu = arrow_of(c(diff(avg), avg[nYrs] - avg[1])), stringsAsFactors = FALSE)
+  }))
+  pm_long$col  <- factor(pm_long$col, levels = c(pair_x, fl_x))
+  pm_long$unit <- factor(pm_long$unit, levels = rev(row_order))
+  pm_long$hl   <- factor(pm_long$hl, levels = names(hl_fill))
+  on_dark <- pm_long$hl %in% c("up2", "dn2")
+  pm_long$c_lab <- ifelse(on_dark, "w", pm_long$fam)
+  pm_long$c_ms  <- ifelse(on_dark, "w", "ms")
+  pm_long$c_eu  <- ifelse(on_dark, "w", "eu")
+  p_patterns <- ggplot2::ggplot(pm_long, ggplot2::aes(x = .data$col, y = .data$unit)) +
+    ggplot2::geom_tile(ggplot2::aes(fill = .data$hl), colour = "white", linewidth = 0.6) +
+    ggplot2::geom_text(ggplot2::aes(label = .data$lab, colour = .data$c_lab), size = 2.5, fontface = "bold", nudge_x = -0.13) +
+    ggplot2::geom_text(ggplot2::aes(label = .data$ms, colour = .data$c_ms), size = 2.6, fontface = "bold", nudge_x = 0.2) +
+    ggplot2::geom_text(ggplot2::aes(label = .data$eu, colour = .data$c_eu), size = 2.6, fontface = "bold", nudge_x = 0.35) +
+    ggplot2::geom_vline(xintercept = length(pair_x) + 0.5, linewidth = 0.9, colour = "#4a4843") +
+    ggplot2::scale_fill_manual(values = hl_fill, breaks = names(hl_names), labels = hl_names, drop = FALSE, name = NULL) +
+    ggplot2::scale_colour_manual(values = c(w = "#ffffff", C = "#2d6a4f", D = "#9b2226", S = "#7a7772", nc = "#7a7772",
+                                            ms = "#1a1916", eu = "#2a6fdb"), guide = "none") +
+    ggplot2::scale_x_discrete(position = "top") +
+    ggplot2::labs(x = NULL, y = NULL, title = paste0(dyn_title, ": convergence patterns"),
+                  subtitle = paste0(indicaT, " \ &nbsp; ", aggregation, " \ &nbsp; ", cap1(policy_target)),
+                  caption = paste0("convergEU 59 patterns: C = converging to the average, D = diverging, S = same gap. ",
+                                   "Black arrow: ", unit_one, "; blue arrow: ", aggregation, " average.")) +
+    dyn_theme + ggplot2::theme(legend.position = "bottom", axis.text.x = ggplot2::element_text(size = 7, lineheight = 0.9),
+                               axis.text.y = ggplot2::element_text(face = "bold"))
+
+  # (2) direction x convergence grid (first vs last year)
+  dg_tb <- expand.grid(fam = names(grid_rows), dir = names(grid_cols), stringsAsFactors = FALSE)
+  dg_tb$who <- mapply(function(f, d) {
+    w <- row_order[fl_fam[row_order] == f & own_dir[row_order] == d]
+    if (!length(w)) "" else if (big_n) as.character(length(w)) else wrap_codes(paste0(w, " ", patt_lab(fl_code[w])), 3)
+  }, dg_tb$fam, dg_tb$dir)
+  dg_tb$key <- ifelse(dg_tb$fam == "C" & dg_tb$dir == "improved", "good",
+                ifelse(dg_tb$fam == "D" & dg_tb$dir == "worsened", "bad", "plain"))
+  p_dyngrid <- ggplot2::ggplot(dg_tb, ggplot2::aes(x = .data$dir, y = .data$fam)) +
+    ggplot2::geom_tile(ggplot2::aes(fill = .data$key), colour = "white", linewidth = 2) +
+    ggplot2::geom_text(ggplot2::aes(label = .data$who), size = if (big_n) 5 else 2.7, lineheight = 1.15) +
+    ggplot2::scale_fill_manual(values = c(good = "#e3f1e8", bad = "#f8e1e1", plain = "#f2f0eb"), guide = "none") +
+    ggplot2::scale_x_discrete(limits = names(grid_cols), labels = grid_cols, position = "top") +
+    ggplot2::scale_y_discrete(limits = rev(names(grid_rows)), labels = grid_rows) +
+    ggplot2::labs(x = paste0("Own change ", ptime_0, "\u2013", ptime_t, " (", policy_target, ")"), y = NULL,
+                  title = paste0(dyn_title, ": direction and convergence, ", ptime_0, "\u2013", ptime_t),
+                  subtitle = paste0(aggregation, " average ", fmt(avg[1]), " \u2192 ", fmt(avg[nYrs]), " (", avg_dir, ")"),
+                  caption = if (big_n) paste("Number of", unit_many, "in each cell.") else
+                    paste("Each", unit_one, "is shown with its first-vs-last pattern code.")) +
+    dyn_theme + ggplot2::theme(axis.text = ggplot2::element_text(size = 8.5, face = "bold"))
+
+  # (3) quintile transition matrix
+  q_names <- c("Q1 lagging", "Q2", "Q3", "Q4", "Q5 top")
+  tm_tb <- expand.grid(q0 = 1:5, qT = 1:5)
+  tm_tb$who <- mapply(function(i, j) {
+    w <- sele_ms[cl0 == i & clT == j]
+    if (!length(w)) "" else if (big_n) as.character(length(w)) else wrap_codes(w, 3)
+  }, tm_tb$q0, tm_tb$qT)
+  tm_tb$kind <- ifelse(tm_tb$q0 == tm_tb$qT, "same", ifelse(tm_tb$qT > tm_tb$q0, "up", "down"))
+  p_transitions <- ggplot2::ggplot(tm_tb, ggplot2::aes(x = factor(.data$qT, 1:5, q_names), y = factor(.data$q0, 1:5, q_names))) +
+    ggplot2::geom_tile(ggplot2::aes(fill = .data$kind), colour = "white", linewidth = 1.5) +
+    ggplot2::geom_text(ggplot2::aes(label = .data$who), size = if (big_n) 4.5 else 2.6, lineheight = 1.1) +
+    ggplot2::scale_fill_manual(values = c(up = "#e3f1e8", same = "#f2f0eb", down = "#f8e1e1"),
+                               labels = c(up = "Moved to a better quintile", same = "Same quintile", down = "Moved to a worse quintile"),
+                               breaks = c("up", "same", "down"), name = NULL) +
+    ggplot2::scale_x_discrete(position = "top") +
+    ggplot2::labs(x = paste("Quintile cluster in", ptime_t), y = paste("Quintile cluster in", ptime_0),
+                  title = paste0("Quintile transitions, ", ptime_0, "\u2013", ptime_t),
+                  subtitle = paste0(indicaT, " \ &nbsp; ", aggregation, " \ &nbsp; Q5 = best performers")) +
+    dyn_theme + ggplot2::theme(legend.position = "bottom", axis.text = ggplot2::element_text(face = "bold"))
+
+  # (4) summary over time: mean, median, +-1 SD, best and worst performers
+  lab_idx <- function(codes) which(c(TRUE, codes[-1] != codes[-length(codes)]) | seq_along(codes) == length(codes))
+  ys_b <- yr_stats[lab_idx(yr_stats$best_code), ]; ys_w <- yr_stats[lab_idx(yr_stats$worst_code), ]
+  p_summary <- ggplot2::ggplot(yr_stats, ggplot2::aes(x = .data$time)) +
+    ggplot2::geom_ribbon(ggplot2::aes(ymin = .data$mean - .data$sd, ymax = .data$mean + .data$sd, fill = "Mean \u00b1 1 SD")) +
+    ggplot2::geom_line(ggplot2::aes(y = .data$best, colour = "Best performer"), linewidth = 0.5) +
+    ggplot2::geom_point(ggplot2::aes(y = .data$best, colour = "Best performer"), size = 1.1) +
+    ggplot2::geom_line(ggplot2::aes(y = .data$worst, colour = "Worst performer"), linewidth = 0.5) +
+    ggplot2::geom_point(ggplot2::aes(y = .data$worst, colour = "Worst performer"), size = 1.1) +
+    ggplot2::geom_line(ggplot2::aes(y = .data$median, colour = "Median"), linetype = "22", linewidth = 0.6) +
+    ggplot2::geom_line(ggplot2::aes(y = .data$mean, colour = "Mean"), linewidth = 0.9) +
+    ggplot2::geom_point(ggplot2::aes(y = .data$mean, colour = "Mean"), size = 1.5) +
+    ggplot2::geom_text(data = ys_b, ggplot2::aes(y = .data$best, label = .data$best_code), colour = "#2d6a4f",
+                       size = 2.3, fontface = "bold", vjust = if (better_if_up) -0.9 else 1.9) +
+    ggplot2::geom_text(data = ys_w, ggplot2::aes(y = .data$worst, label = .data$worst_code), colour = "#9b2226",
+                       size = 2.3, fontface = "bold", vjust = if (better_if_up) 1.9 else -0.9) +
+    ggplot2::scale_colour_manual(values = c("Best performer" = "#2d6a4f", "Worst performer" = "#9b2226",
+                                            Median = "#5b7bb0", Mean = "#1B3F72"),
+                                 breaks = c("Mean", "Median", "Best performer", "Worst performer"), name = NULL) +
+    ggplot2::scale_fill_manual(values = c("Mean \u00b1 1 SD" = "#dbe3ef"), name = NULL) +
+    ggplot2::scale_x_continuous(breaks = years, expand = ggplot2::expansion(add = 0.4)) +
+    ggplot2::scale_y_continuous(expand = ggplot2::expansion(mult = 0.1)) +
+    ggplot2::labs(x = NULL, y = indicaT, title = paste0(aggregation, " unweighted average, ", ptime_0, "\u2013", ptime_t),
+                  subtitle = paste0(indicaT, " \ &nbsp; ", cap1(policy_target)),
+                  caption = "Best and worst performers are labelled where the country changes.") +
+    dyn_theme + ggplot2::theme(legend.position = "bottom",
+                               panel.grid.major.y = ggplot2::element_line(colour = "#ebe8e1", linewidth = 0.3),
+                               axis.text.x = ggplot2::element_text(angle = 45, hjust = 1))
+
+  # (5) boxplots by year with countries as dots
+  long_box <- data.frame(time = rep(years, times = length(sele_ms)), value = as.vector(mat_ms),
+                         code = rep(sele_ms, each = nYrs),
+                         cl = factor(rep(unname(cl0[sele_ms]), each = nYrs), levels = 1:5),
+                         stringsAsFactors = FALSE)
+  k_yr <- match(long_box$time, yr_stats$time)
+  long_box$out <- long_box$value < yr_stats$whisker_lo[k_yr] | long_box$value > yr_stats$whisker_hi[k_yr]
+  p_box <- ggplot2::ggplot(long_box, ggplot2::aes(x = factor(.data$time), y = .data$value)) +
+    ggplot2::geom_boxplot(fill = "#e3e9f3", colour = "#1B3F72", outlier.shape = NA, width = 0.55, linewidth = 0.4) +
+    ggplot2::geom_point(ggplot2::aes(colour = .data$cl), size = 1.1, alpha = 0.75,
+                        position = ggplot2::position_jitter(width = 0.15, height = 0, seed = 1)) +
+    ggplot2::stat_summary(fun = mean, geom = "point", shape = 23, size = 2.2, fill = "#c8a951", colour = "white") +
+    ggplot2::geom_text(data = long_box[long_box$out, ], ggplot2::aes(label = .data$code), size = 2.2,
+                       fontface = "bold", nudge_x = 0.32) +
+    ggplot2::scale_colour_manual(values = c("#9b2226", "#e07a5f", "#c8a951", "#81b29a", "#2d6a4f"),
+                                 labels = cl_names, drop = FALSE, name = paste("Cluster in", ptime_0)) +
+    ggplot2::labs(x = NULL, y = indicaT, title = paste0("Distribution of ", unit_word, " by year"),
+                  subtitle = paste0(indicaT, " \ &nbsp; ", aggregation),
+                  caption = "Box: Q1\u2013Q3 with median; diamond: mean; whiskers: 1.5 \u00d7 IQR; labelled: outside the whiskers.") +
+    dyn_theme + ggplot2::theme(legend.position = "bottom",
+                               panel.grid.major.y = ggplot2::element_line(colour = "#ebe8e1", linewidth = 0.3),
+                               axis.text.x = ggplot2::element_text(angle = 45, hjust = 1))
+
+  dyn_plots <- list(
+    summary_over_time    = list(p = p_summary, w = 8, h = 5),
+    boxplots_by_year     = list(p = p_box, w = 8, h = 5),
+    dynamics_patterns    = list(p = p_patterns, w = 1.6 + 0.62 * (length(pair_x) + 1), h = 1.9 + 0.22 * length(row_order)),
+    dynamics_grid        = list(p = p_dyngrid,  w = 8, h = 4.2),
+    quintile_transitions = list(p = p_transitions, w = 7.5, h = 5.5))
+  for (nm in names(dyn_plots)) {
+    d <- dyn_plots[[nm]]
+    ggplot2::ggsave(file.path(out_sub, paste0(stem, nm, ".png")), d$p, width = d$w, height = d$h,
+                    dpi = 300, bg = "white", limitsize = FALSE)
+    if (requireNamespace("svglite", quietly = TRUE)) {
+      ggplot2::ggsave(file.path(out_sub, paste0(stem, nm, ".svg")), d$p, width = d$w, height = d$h,
+                      bg = "white", limitsize = FALSE)
+    }
+  }
+
+  # ---- Excel workbook --------------------------------------------------------
+  xlsx_file <- file.path(out_sub, paste0(stem, "tables.xlsx"))
+  if (requireNamespace("openxlsx", quietly = TRUE)) {
+    wb <- openxlsx::createWorkbook()
+    hdr <- openxlsx::createStyle(textDecoration = "bold", fgFill = "#e8eef7", border = "bottom")
+    for (nm in names(tables)) {
+      openxlsx::addWorksheet(wb, nm)
+      openxlsx::writeData(wb, nm, as.data.frame(tables[[nm]]), headerStyle = hdr)
+      openxlsx::freezePane(wb, nm, firstRow = TRUE)
+    }
+    # coloured pattern matrix, same colours as the fiche
+    sh <- "patterns_coloured"
+    openxlsx::addWorksheet(wb, sh, gridLines = FALSE)
+    n_r <- length(row_order); n_c <- length(pair_x) + 1
+    txt <- matrix(paste0(pm_long$lab, " ", pm_long$ms, pm_long$eu), nrow = n_r, byrow = TRUE)
+    hlm <- matrix(as.character(pm_long$hl), nrow = n_r, byrow = TRUE)
+    xl <- data.frame(Code = row_order, Name = unit_label(row_order), txt, check.names = FALSE, stringsAsFactors = FALSE)
+    names(xl)[-(1:2)] <- c(paste0(years[-nYrs], "/", years[-1]), paste0(ptime_0, "/", ptime_t, " overall"))
+    openxlsx::writeData(wb, sh, paste0(dyn_title, ": convergence patterns \ &nbsp; ", indicaT, " \ &nbsp; ", aggregation,
+                                       " \ &nbsp; ", cap1(policy_target)), startRow = 1)
+    openxlsx::addStyle(wb, sh, openxlsx::createStyle(textDecoration = "bold", fontColour = "#1B3F72", fontSize = 12), rows = 1, cols = 1)
+    openxlsx::writeData(wb, sh, xl, startRow = 3, headerStyle = hdr)
+    body_rows <- 3 + seq_len(n_r)
+    openxlsx::addStyle(wb, sh, openxlsx::createStyle(halign = "center"), rows = body_rows, cols = 2 + seq_len(n_c),
+                       gridExpand = TRUE)
+    for (h in names(hl_names)) {
+      idx <- which(hlm == h, arr.ind = TRUE)
+      if (nrow(idx)) openxlsx::addStyle(wb, sh, openxlsx::createStyle(fgFill = hl_fill[[h]], fontColour = hl_text[[h]],
+                                                                      halign = "center", textDecoration = "bold"),
+                                        rows = 3 + idx[, 1], cols = 2 + idx[, 2], gridExpand = FALSE, stack = TRUE)
+    }
+    openxlsx::addStyle(wb, sh, openxlsx::createStyle(border = "left", borderStyle = "medium"),
+                       rows = c(3, body_rows), cols = 2 + n_c, gridExpand = TRUE, stack = TRUE)
+    openxlsx::setColWidths(wb, sh, cols = 1:2, widths = c(8, 24))
+    openxlsx::setColWidths(wb, sh, cols = 2 + seq_len(n_c), widths = 11)
+    openxlsx::freezePane(wb, sh, firstActiveRow = 4, firstActiveCol = 3)
+    leg_row <- max(body_rows) + 2
+    openxlsx::writeData(wb, sh, data.frame(Legend = c(hl_names,
+      paste0("First arrow: ", unit_one, "; second arrow: ", aggregation, " average (\u2191 rising, \u2193 falling, \u2192 flat)"),
+      "C = converging to the average, D = diverging, S = same gap (convergEU 59 patterns)")), startRow = leg_row, headerStyle = hdr)
+    for (j in seq_along(hl_names)) openxlsx::addStyle(wb, sh, openxlsx::createStyle(fgFill = hl_fill[[names(hl_names)[j]]],
+      fontColour = hl_text[[names(hl_names)[j]]]), rows = leg_row + j, cols = 1)
+    openxlsx::worksheetOrder(wb) <- c(length(names(wb)), seq_len(length(names(wb)) - 1))
+    openxlsx::saveWorkbook(wb, xlsx_file, overwrite = TRUE)
+  } else if (requireNamespace("writexl", quietly = TRUE)) {
+    writexl::write_xlsx(lapply(tables, as.data.frame), xlsx_file)
+  }
+
+  map_plots <- if (exists("p_map0")) list(map_cluster_t0 = p_map0, map_cluster_tT = p_mapT, map_change = p_mapC) else list()
+  for (nm in names(map_plots)) {
+    ggplot2::ggsave(file.path(out_sub, paste0(stem, nm, ".png")), map_plots[[nm]],
+                    width = 6, height = 6 * map_asp, dpi = 300, bg = "white")
+    if (requireNamespace("svglite", quietly = TRUE)) {
+      ggplot2::ggsave(file.path(out_sub, paste0(stem, nm, ".svg")), map_plots[[nm]],
+                      width = 6, height = 6 * map_asp, bg = "white")
+    }
+  }
+
+  out_packed_list$tables <- tables
+  out_packed_list$plots  <- c(map_plots, lapply(dyn_plots, function(d) d$p))
+  save(out_packed_list, file = file.path(params$outDir, paste0(params$outFile, "-workspace.RData")))
+}
+```

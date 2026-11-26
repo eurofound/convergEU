@@ -25,17 +25,30 @@
 #' @param seleAggre  selection of member states, default 'EU27' ('custom'
 #'                    if not pre-coded).
 #' @param x_angle axis orientation for time labels, default 45.
-#' @param data_res_download  should data and results be downloaded, default FALSE.
+#' @param data_res_download should data and results be written for analysts, default FALSE.
+#'        Used by the redesigned fiche (indica_fi_5_2026.Rmd): when TRUE, a folder
+#'        \code{<outFile>_outputs} is created in \code{outDir} with all tables (CSV and
+#'        Excel, coloured pattern sheet if 'openxlsx' is installed), the maps and the
+#'        dynamics, summary and boxplot charts (PNG, and SVG if 'svglite' is installed),
+#'        plus \code{<outFile>-workspace.RData} containing \code{out_packed_list}
+#'        (parameters, results, tables and ggplot objects). When FALSE only the HTML
+#'        fiche is written, which suits interactive uses such as a Shiny app.
+#'        Older templates ignore this argument.
 #' @param auth  author of this report, default 'A.Student'.
 #' @param dataNow date of production of this country fiche, default is
 #'                 current time.
 #' @param outFile name of the output file (without path), without extension.
 #' @param outDir  output directory, eventually not existing (only one level allowed).
-#' @param pdf_out should the output be saved as PDF file? The default is  FALSE.
+#' @param pdf_out should a PDF copy of the fiche also be saved in \code{outDir}?
+#'        Default FALSE. When TRUE the HTML fiche is printed with headless Chrome
+#'        or Edge via \code{pagedown::chrome_print()}, which requires the
+#'        'pagedown' package and a Chromium-based browser.
 #' @param workTB   a tibble containing data.
 #' @param selfContained  TRUE if just one file is desired
 #' @param eige_layout TRUE if the EIGE layout is desired
-#' @param memStates Member States visualizations, default is set as quintiles.
+#' @param memStates Member States visualizations, one of 'quintiles_2026' (default),
+#'        'quintiles', 'default' (these three require a pre-coded EU aggregate in
+#'        \code{seleAggre}), 'custom', 'NUTS2_2021' or 'NUTS2_2024'.
 #'
 #'
 #' @references{\url{https://www.eurofound.europa.eu/system/files/2022-04/introduction-to-the-convergeu-package-0.6.4-tutorial-v2-apr2022.pdf}}
@@ -62,9 +75,9 @@ go_indica_fi <-  function(
   outDir = NA,
   pdf_out = FALSE,
   workTB = NULL,
-  selfContained = FALSE,
+  selfContained = TRUE,
   eige_layout = FALSE,
-  memStates = 'quintiles'# ('quintiles', 'default', 'custom', 'NUTS2_2021', 'NUTS2_2024')
+  memStates = 'quintiles_2026'# ('quintiles', 'default', 'custom', 'NUTS2_2021', 'NUTS2_2024')
 ){
   if(is.na(workDF) & (!is.null(workTB))){
     curTB <-  workTB
@@ -87,10 +100,13 @@ go_indica_fi <-  function(
   if(eige_layout){
      sourceFile1 <- system.file("extdata", "indica_fi_2_eige.Rmd", package = "convergEU")
   }else{
-    if(memStates == 'quintiles' && seleAggre %in% EUst)
+    if(memStates == 'quintiles_2026' && seleAggre %in% EUst)
+    {
+      sourceFile1 <- system.file("extdata", "indica_fi_5_2026.Rmd", package = "convergEU")
+    }else if(memStates == 'quintiles' && seleAggre %in% EUst)
     {
       sourceFile1 <- system.file("extdata", "indica_fi_3.Rmd", package = "convergEU")
-    }else if(memStates == 'default' && seleAggre %in% EUst)
+    }else if(memStates == 'default'  && seleAggre %in% EUst)
     {
       sourceFile1 <- system.file("extdata", "indica_fi_21.Rmd", package = "convergEU")
     }else if(memStates == 'custom')
@@ -102,7 +118,14 @@ go_indica_fi <-  function(
     }else if(memStates == 'NUTS2_2024')
     {
       sourceFile1 <- system.file("extdata", "indica_fi_NUTS2.Rmd", package = "convergEU")
+    }else{
+      stop("No fiche template for memStates = '", memStates,
+           "' with seleAggre = '", seleAggre, "'. ",
+           "Pre-coded EU aggregates are: ", paste(unique(EUst), collapse = ", "), ".")
     }
+  }
+  if (!nzchar(sourceFile1)) {
+    stop("Fiche template not found in the installed convergEU package.")
   }
   sourceFile2 <- system.file("extdata", "eurofound.jpg", package = "convergEU")
   formula1 <- system.file("extdata", "beta_convergence.png", package = "convergEU")
@@ -139,19 +162,8 @@ go_indica_fi <-  function(
   # full path
   outPF <- file.path(outDir,outFile2)
   outFcss <- file.path(outDir,"EUF.css")
-  if(memStates == 'quintiles' || seleAggre %in% EUst)
-  {
-    sourcePF1 <- file.path(outDir,"indica_fi_3.Rmd")
-  }else if(memStates == 'default')
-  {
-    sourcePF1 <- file.path(outDir,"indica_fi_21.Rmd")
-  }else if(memStates == 'custom')
-  {
-    sourcePF1 <- file.path(outDir,"indica_fi_4.Rmd")
-  }else if(memStates == 'NUTS2')
-  {
-    sourcePF1 <- file.path(outDir,"indica_fi_NUTS2.Rmd")
-  }
+  # the copy in outDir keeps the name of the template selected above
+  sourcePF1 <- file.path(outDir, basename(sourceFile1))
   sourcePF2 <- file.path(outDir,"eurofound.jpg")
   sourceF1 <- file.path(outDir,"beta_convergence.png")
   sourceF2 <- file.path(outDir,"coef_of_variation.png")
@@ -284,14 +296,22 @@ go_indica_fi <-  function(
                       auth = auth,
                       outFile = outFile,
                       outDir = outDir,
-                      pdf_out = FALSE,
+                      pdf_out = pdf_out,
                       workTB = workTB,
                       memStates = memStates
                     ),
                     output_options = myOutOpt,
                     output_file = outPF,
                     encoding = "UTF-8")
-  rmarkdown::pandoc_convert(outPF, output = paste0(outFile2,".pdf"),
-                            options=c("-V geometry:margin=0.1in -V geometry:paperwidth=7in"))
+  # optional PDF version of the fiche, only when explicitly requested
+  # printed with headless Chrome/Edge so charts, maps and print CSS are kept
+  if (isTRUE(pdf_out)) {
+    if (!requireNamespace("pagedown", quietly = TRUE)) {
+      stop("pdf_out = TRUE requires the 'pagedown' package and Chrome or Edge.")
+    }
+    pagedown::chrome_print(outPF,
+                           output = file.path(outDir, paste0(outFile, ".pdf")))
+  }
+  invisible(outPF)
 }
 

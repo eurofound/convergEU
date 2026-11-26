@@ -21,9 +21,9 @@ go_indica_fi(
   outDir = NA,
   pdf_out = FALSE,
   workTB = NULL,
-  selfContained = FALSE,
+  selfContained = TRUE,
   eige_layout = FALSE,
-  memStates = "quintiles"
+  memStates = "quintiles_2026"
 )
 }
 \arguments{
@@ -49,7 +49,15 @@ if not pre-coded).}
 
 \item{x_angle}{axis orientation for time labels, default 45.}
 
-\item{data_res_download}{should data and results be downloaded, default FALSE.}
+\item{data_res_download}{should data and results be written for analysts, default FALSE.
+Used by the redesigned fiche (indica_fi_5_2026.Rmd): when TRUE, a folder
+\code{<outFile>_outputs} is created in \code{outDir} with all tables (CSV and
+Excel, coloured pattern sheet if 'openxlsx' is installed), the maps and the
+dynamics, summary and boxplot charts (PNG, and SVG if 'svglite' is installed),
+plus \code{<outFile>-workspace.RData} containing \code{out_packed_list}
+(parameters, results, tables and ggplot objects). When FALSE only the HTML
+fiche is written, which suits interactive uses such as a Shiny app.
+Older templates ignore this argument.}
 
 \item{auth}{author of this report, default 'A.Student'.}
 
@@ -60,7 +68,10 @@ current time.}
 
 \item{outDir}{output directory, eventually not existing (only one level allowed).}
 
-\item{pdf_out}{should the output be saved as PDF file? The default is  FALSE.}
+\item{pdf_out}{should a PDF copy of the fiche also be saved in \code{outDir}?
+Default FALSE. When TRUE the HTML fiche is printed with headless Chrome
+or Edge via \code{pagedown::chrome_print()}, which requires the
+'pagedown' package and a Chromium-based browser.}
 
 \item{workTB}{a tibble containing data.}
 
@@ -68,7 +79,9 @@ current time.}
 
 \item{eige_layout}{TRUE if the EIGE layout is desired}
 
-\item{memStates}{Member States visualizations, default is set as quintiles.}
+\item{memStates}{Member States visualizations, one of 'quintiles_2026' (default),
+'quintiles', 'default' (these three require a pre-coded EU aggregate in
+\code{seleAggre}), 'custom', 'NUTS2_2021' or 'NUTS2_2024'.}
 }
 \description{
 An auxiliary function to compile a rmarkdown file to produce the indicator fiche in
