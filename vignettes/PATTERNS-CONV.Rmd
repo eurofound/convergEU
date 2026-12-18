@@ -1,8 +1,8 @@
 ---
 title: "Patterns of convergence and divergence within the *convergEU* package"
 author: "Nedka D. Nikiforova, Federico M. Stefanini, Chiara Litardi, Eleonora Peruffo and Massimiliano Mascherini"
-date: "`r Sys.Date()` <br><br> Index:"
-output:   
+date: "`r Sys.Date()`"
+output:
   rmarkdown::html_vignette:
     fig_caption: yes
     toc: true
@@ -10,29 +10,15 @@ output:
 vignette: >
   %\VignetteIndexEntry{Patterns of convergence and divergence within the *convergEU* package}
   %\VignetteEncoding{UTF-8}
-  \usepackage[utf8]{inputenc}
-  % \VignetteDepends{ggplot2,dplyr,tidyverse,eurostat,purrr,tibble,tidyr,formattable,kableExtra,caTools,gridExtra,knitr,magrittr,readr,readxl,utf8}
   %\VignetteEngine{knitr::rmarkdown}
 editor_options:
   chunk_output_type: console
 ---
 
-
-
-```{r setup,include = FALSE}
+```{r setup, include = FALSE}
 library(ggplot2)
 library(dplyr)
-library(tidyverse)
-library(eurostat)
-library(purrr)
-library(tibble)
-library(tidyr)
-library(ggplot2)
-library(formattable) 
-library(kableExtra)
-library(caTools)
 library(readxl)
-
 library(convergEU)
 
 knitr::opts_chunk$set(
@@ -40,220 +26,304 @@ knitr::opts_chunk$set(
   warning = FALSE,
   message = FALSE,
   comment = "#>",
-  fig.width = 4,
-  fig.height = 5,
-  dpi=200
+  fig.width = 5,
+  fig.height = 4,
+  dpi = 150
 )
-
 ```
 
+```{r helpers, include = FALSE}
+# notation of a pattern code, as in Eurofound (2023) WPEF23001: family (C, D, S),
+# sequential number within the family, then the direction of the EU average and of the MS
+patt_arrows <- c("\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2192", "\u2191\u2192", "\u2191\u2193", "\u2191\u2193", "\u2192\u2191", "\u2192\u2191", "\u2192\u2193", "\u2192\u2193", "\u2193\u2191", "\u2193\u2191", "\u2193\u2192", "\u2193\u2192", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2192", "\u2191\u2192", "\u2191\u2193", "\u2191\u2193", "\u2192\u2191", "\u2192\u2191", "\u2192\u2193", "\u2192\u2193", "\u2193\u2191", "\u2193\u2191", "\u2193\u2192", "\u2193\u2192", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2192", "\u2191\u2193", "\u2192\u2191", "\u2192\u2192", "\u2192\u2192", "\u2192\u2192", "\u2192\u2193", "\u2193\u2191", "\u2193\u2192", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193")
+patt_label <- function(k) {
+  fam <- ifelse(k <= 20, "C", ifelse(k <= 40, "D", "S"))
+  idx <- ifelse(k <= 20, k, ifelse(k <= 40, k - 20, k - 40))
+  ifelse(k >= 1 & k <= 59, paste0(fam, idx, patt_arrows[pmin(pmax(k, 1), 59)]), "inspect")
+}
 
+# one Member State against the unweighted average of all countries in the data,
+# over two years: the comparison on which a pattern is based
+plot_pattern <- function(dat, country, years, title) {
+  ms_cols <- setdiff(names(dat), "time")
+  eu_ave  <- rowMeans(dat[, ms_cols])
+  sel     <- dat$time %in% years
+  df <- rbind(
+    data.frame(time = dat$time[sel], value = dat[[country]][sel], series = country),
+    data.frame(time = dat$time[sel], value = eu_ave[sel], series = "EU average")
+  )
+  ggplot(df, aes(x = time, y = value, colour = series, linetype = series)) +
+    geom_line() +
+    geom_point() +
+    scale_colour_manual(values = stats::setNames(c("blue", "black"), c(country, "EU average"))) +
+    scale_linetype_manual(values = stats::setNames(c("dashed", "solid"), c(country, "EU average"))) +
+    scale_x_continuous(breaks = years) +
+    labs(title = title, x = NULL, y = NULL, colour = NULL, linetype = NULL) +
+    theme_minimal() +
+    theme(legend.position = "bottom")
+}
+```
 
- 
-
-<br><br>
+<br>
 
 # Finding patterns of convergence and divergence within the convergEU package
 
-The *convergEU* package allows to obtain patterns of change along time
-for indicators in the European Union (**EU**) by invoking  the *ms_pattern_ori* function:
+The *convergEU* package describes how each Member State (**MS**) moves with respect to the
+unweighted average of the EU countries between two consecutive points in time. This is done
+by the *ms_pattern_59* function:
 ```{r, eval=FALSE}
-help(ms_pattern_ori)
-```
-The *ms_pattern_ori* function allows for obtaining patterns for both *lowBest* and *highBest* types of indicators. More specifically, in this function the following patterns are defined through numerical labels and corresponding string labels:  
-
-  * 1: Catching up        
-  * 2: Flattening        
-  * 3: Inversion        
-  * 4: Outperforming        
-  * 5: Slower pace        
-  * 6: Diving        
-  * 7: Defending better        
-  * 8: Escaping        
-  * 9: Falling away        
-  * 10: Underperforming        
-  * 11: Recovering        
-  * 12: Reacting better        
-  * 13: Paralleling better over       
-  * 14: Paralleling equal over     
-  * 15: Paralleling worse over
-  * 16: Paralleling worse under
-  * 17: Paralleling equal under
-  * 18: Paralleling better under      
-  * 19: Crossing      
-  * 20: Crossing reversed
-  * 21: Other (Inspection)
-
-It is important to note that for finding patterns for indicators of type "low is better", we assume that higher the indicator value, worse the considered socio/economic feature in a given member state (**MS**). Instead of creating new labels to tag patterns of this class of indicators, we transform the original indicator after noting that the absolute positioning of values is not relevant while judging for the presence of a given pattern.
-Thus, the indicators of type "low is better" are transformed, and the distance from the maximum value for each original observation is calculated.  If the original index decreases then the transformed value 
-increases, and the pattern recognition scheme applies in the same way as for indicators of type "high is better".
-
-The graphical plots for the defined patterns depending on the type of indicators (*lowBest* or *highBest*) are available by invoking the *patt_legend* function:
-```{r, eval=FALSE}
-help(patt_legend)
+help(ms_pattern_59)
 ```
 
-When considering indicators of type *highBest*, the graphical representation of the patterns is as follows:
-```{r, fig.width = 6, fig.height = 5,out.width="100%"}
-highind<-patt_legend(indiType="highBest")
-highind
+For every pair of consecutive years and every **MS**, the function assigns one of 59 patterns
+(Eurofound, 2023). A pattern answers five questions:
+
+  1. Does the distance between the endpoints of the **MS** and of the EU average decrease
+     (convergence), increase (divergence) or stay the same?
+  2. Do the values for the EU average increase, decrease or stay constant?
+  3. Do the values for the **MS** increase, decrease or stay constant?
+  4. Is the EU or the **MS** gradient greater?
+  5. Does the EU or the **MS** have higher values, or is there crossing?
+
+The notation first indicates the family, given by the first question:
+
+  * **C** (codes 1–20): convergence, the distance between endpoints decreases;
+  * **D** (codes 21–40): divergence, the distance increases;
+  * **S** (codes 41–59): the distance stays the same.
+
+Two arrows then show whether the values for the EU average (first arrow, blue in the fiches) and
+for the Member State (second arrow) increased (↑), decreased (↓) or stayed constant (→). This
+grouping gives 25 different notations, which in most cases are enough to communicate the results.
+Finally, a sequential number within the family identifies each of the 59 patterns: for example,
+C<sub>1</sub>↑↑ indicates convergence with increasing values for both the EU average and the
+Member State, and is the first convergence pattern. Code 60 is reserved for cases that cannot be
+classified and need to be inspected; it does not occur with complete, numeric data.
+
+The complete list of the 59 patterns is the following. "EU vs MS gradient" compares the change of
+the EU average with the change of the Member State; "Initially higher" says which of the two has
+the higher value at the start, or whether the lines cross.
+
+**Convergence** (the distance between endpoints decreases)
+
+| Code | Notation | EU | Member State | EU vs MS gradient | Initially higher |
+|:----:|:--------:|:---|:-------------|:------------------|:-----------------|
+| 1 | C<sub>1</sub>↑↑ | increase | increase | EU > MS | MS |
+| 2 | C<sub>2</sub>↑↑ | increase | increase | EU > MS | Crossing |
+| 3 | C<sub>3</sub>↑↑ | increase | increase | EU < MS | EU |
+| 4 | C<sub>4</sub>↑↑ | increase | increase | EU < MS | Crossing |
+| 5 | C<sub>5</sub>↑→ | increase | constant | EU > MS | MS |
+| 6 | C<sub>6</sub>↑→ | increase | constant | EU > MS | Crossing |
+| 7 | C<sub>7</sub>↑↓ | increase | decrease | EU > MS | MS |
+| 8 | C<sub>8</sub>↑↓ | increase | decrease | EU > MS | Crossing |
+| 9 | C<sub>9</sub>→↑ | constant | increase | EU < MS | EU |
+| 10 | C<sub>10</sub>→↑ | constant | increase | EU < MS | Crossing |
+| 11 | C<sub>11</sub>→↓ | constant | decrease | EU > MS | MS |
+| 12 | C<sub>12</sub>→↓ | constant | decrease | EU > MS | Crossing |
+| 13 | C<sub>13</sub>↓↑ | decrease | increase | EU < MS | EU |
+| 14 | C<sub>14</sub>↓↑ | decrease | increase | EU < MS | Crossing |
+| 15 | C<sub>15</sub>↓→ | decrease | constant | EU < MS | EU |
+| 16 | C<sub>16</sub>↓→ | decrease | constant | EU < MS | Crossing |
+| 17 | C<sub>17</sub>↓↓ | decrease | decrease | EU > MS | MS |
+| 18 | C<sub>18</sub>↓↓ | decrease | decrease | EU < MS | Crossing |
+| 19 | C<sub>19</sub>↓↓ | decrease | decrease | EU < MS | EU |
+| 20 | C<sub>20</sub>↓↓ | decrease | decrease | EU > MS | Crossing |
+
+**Divergence** (the distance increases)
+
+| Code | Notation | EU | Member State | EU vs MS gradient | Initially higher |
+|:----:|:--------:|:---|:-------------|:------------------|:-----------------|
+| 21 | D<sub>1</sub>↑↑ | increase | increase | EU > MS | EU |
+| 22 | D<sub>2</sub>↑↑ | increase | increase | EU > MS | Crossing |
+| 23 | D<sub>3</sub>↑↑ | increase | increase | EU < MS | MS |
+| 24 | D<sub>4</sub>↑↑ | increase | increase | EU < MS | Crossing |
+| 25 | D<sub>5</sub>↑→ | increase | constant | EU > MS | EU |
+| 26 | D<sub>6</sub>↑→ | increase | constant | EU > MS | Crossing |
+| 27 | D<sub>7</sub>↑↓ | increase | decrease | EU > MS | EU |
+| 28 | D<sub>8</sub>↑↓ | increase | decrease | EU > MS | Crossing |
+| 29 | D<sub>9</sub>→↑ | constant | increase | EU < MS | MS |
+| 30 | D<sub>10</sub>→↑ | constant | increase | EU < MS | Crossing |
+| 31 | D<sub>11</sub>→↓ | constant | decrease | EU > MS | EU |
+| 32 | D<sub>12</sub>→↓ | constant | decrease | EU > MS | Crossing |
+| 33 | D<sub>13</sub>↓↑ | decrease | increase | EU < MS | MS |
+| 34 | D<sub>14</sub>↓↑ | decrease | increase | EU < MS | Crossing |
+| 35 | D<sub>15</sub>↓→ | decrease | constant | EU < MS | MS |
+| 36 | D<sub>16</sub>↓→ | decrease | constant | EU < MS | Crossing |
+| 37 | D<sub>17</sub>↓↓ | decrease | decrease | EU > MS | EU |
+| 38 | D<sub>18</sub>↓↓ | decrease | decrease | EU > MS | Crossing |
+| 39 | D<sub>19</sub>↓↓ | decrease | decrease | EU < MS | MS |
+| 40 | D<sub>20</sub>↓↓ | decrease | decrease | EU < MS | Crossing |
+
+**Same distance** (the distance stays the same)
+
+| Code | Notation | EU | Member State | EU vs MS gradient | Initially higher |
+|:----:|:--------:|:---|:-------------|:------------------|:-----------------|
+| 41 | S<sub>1</sub>↑↑ | increase | increase | EU = MS | EU |
+| 42 | S<sub>2</sub>↑↑ | increase | increase | EU = MS | MS |
+| 43 | S<sub>3</sub>↑↑ | increase | increase | EU = MS | EU = MS |
+| 44 | S<sub>4</sub>↑↑ | increase | increase | EU > MS | Crossing |
+| 45 | S<sub>5</sub>↑↑ | increase | increase | EU < MS | Crossing |
+| 46 | S<sub>6</sub>↑→ | increase | constant | EU > MS | Crossing |
+| 47 | S<sub>7</sub>↑↓ | increase | decrease | EU > MS | Crossing |
+| 48 | S<sub>8</sub>→↑ | constant | increase | EU < MS | Crossing |
+| 49 | S<sub>9</sub>→→ | constant | constant | EU = MS | EU |
+| 50 | S<sub>10</sub>→→ | constant | constant | EU = MS | MS |
+| 51 | S<sub>11</sub>→→ | constant | constant | EU = MS | EU = MS |
+| 52 | S<sub>12</sub>→↓ | constant | decrease | EU > MS | Crossing |
+| 53 | S<sub>13</sub>↓↑ | decrease | increase | EU < MS | Crossing |
+| 54 | S<sub>14</sub>↓→ | decrease | constant | EU < MS | Crossing |
+| 55 | S<sub>15</sub>↓↓ | decrease | decrease | EU = MS | EU |
+| 56 | S<sub>16</sub>↓↓ | decrease | decrease | EU = MS | MS |
+| 57 | S<sub>17</sub>↓↓ | decrease | decrease | EU = MS | EU = MS |
+| 58 | S<sub>18</sub>↓↓ | decrease | decrease | EU > MS | Crossing |
+| 59 | S<sub>19</sub>↓↓ | decrease | decrease | EU < MS | Crossing |
+
+The three families are illustrated in the following pictures, where the black line is the
+EU average and the blue line the Member State:
+```{r, echo = FALSE, out.width = "100%"}
+knitr::include_graphics(system.file("extdata",
+  c("gg_patt_conv_annotated.png", "gg_patt_div_annotated.png", "gg_patt_same_annotated.png"),
+  package = "convergEU"))
 ```
 
-while for the *lowBest* type of indicators the plot of the patterns is:
-```{r, fig.width = 6, fig.height = 5,out.width="100%"}
-lowhind<-patt_legend(indiType="lowBest")
-lowhind
-```
+## Patterns and the type of indicator
 
-For further details on the defined patterns we refer to the Eurofound report  "Monitoring convergence in the European Union Upward convergence in the EU: Concepts, measurements and indicators" (2018, p. 25-26). 
+The patterns describe movements of the indicator: they are the same whether the indicator is of
+type *highBest* (higher values are better, e.g. the employment rate) or *lowBest* (lower values
+are better, e.g. the unemployment rate). For this reason *ms_pattern_59* has no argument for the
+type of indicator.
 
-For illustrating practically the points discussed above, let's consider a first example related to the *emp_20_64_MS* dataset for which the indicator is of type *highBest*. Thus, for obtaining the patterns for this type of indicator,we invoke the *ms_pattern_ori* function as follows:
+The type of indicator matters for the **interpretation**. In the Eurofound framework, *upward
+convergence* means that the EU average improves, the Member State improves and its gap to the
+average narrows; *downward divergence* means that the average worsens, the Member State worsens
+and its gap widens. In terms of pattern codes:
+
+| Type of indicator | Upward convergence | Downward divergence |
+|:------------------|:-------------------|:--------------------|
+| *highBest* | C<sub>1</sub>↑↑–C<sub>4</sub>↑↑ (codes 1–4): average and MS rising, gap narrows | D<sub>17</sub>↓↓–D<sub>20</sub>↓↓ (codes 37–40): average and MS falling, gap widens |
+| *lowBest*  | C<sub>17</sub>↓↓–C<sub>20</sub>↓↓ (codes 17–20): average and MS falling, gap narrows | D<sub>1</sub>↑↑–D<sub>4</sub>↑↑ (codes 21–24): average and MS rising, gap widens |
+
+These are the patterns highlighted in green and red in the indicator fiches.
+
+## A first example: employment rate (*highBest*)
+
+Let's consider the *emp_20_64_MS* dataset, the employment rate of people aged 20–64. The patterns
+are obtained by invoking the *ms_pattern_59* function:
 ```{r}
-myemp <-ms_pattern_ori(emp_20_64_MS, "time",type="highBest")
+pat_emp <- ms_pattern_59(emp_20_64_MS, timeName = "time")
 ```
-The output of the *ms_pattern_ori* function consists of the usual three list components: "$res" that contains the results, "\$msg" that possibly carries messages
-for the user and "\$err" which is a string
-containing an error  message, if an error occurs:
+The output of the *ms_pattern_59* function consists of the usual three list components: "\$res"
+that contains the results, "\$msg" that possibly carries messages for the user and "\$err" which is
+a string containing an error message, if an error occurs:
 ```{r}
-names(myemp)
+names(pat_emp)
 ```
 
-The "\$res" component of the output contains the numerical labels for the patterns as well as their string labels:
+The "\$res" component contains the pattern codes, with one row per country and one column per pair
+of consecutive years (*mat_num_tags*); *mat_label_tags* contains the same codes as text:
 ```{r}
-mypattemp<-myemp$res$mat_label_tags
-mypattempn<-myemp$res$mat_without_summaries
-mypattempn
-mypattemp
+pat_num <- pat_emp$res$mat_num_tags
+pat_num[1:6, 1:5]
 ```
 
-
-Let's illustrate more in detail one of the obtained patterns; to this end, we consider the time period 2006-2007 and the country France ("FR") for which the obtained pattern is "Slower pace":
+The codes can be turned into the notation described above with a small helper function
+(the first arrow refers to the EU average, the second to the Member State):
 ```{r}
-mypattemp[["2006/2007"]][12]
-```
-with the following graphical plot of the calculated pattern where the dashed blue line refers to the France and the black solid line refers to the EU:
-```{r,echo=FALSE,out.width="70%",fig.height=6,fig.width=7}
-matRaw1 <- dplyr::select(emp_20_64_MS, -time)
-matRawT <- dplyr::select(emp_20_64_MS, time)
-EUavemp <- dplyr::bind_cols(matRawT ,EUavempp=apply(matRaw1,1,mean))
-EUavemph <- EUavemp[5:6,]
-avehu <- emp_20_64_MS[5:6,"FR"]
-gFR <- ggplot() + geom_point(aes(x=EUavemph$time,y=EUavemph$EUavempp),color='black') +
-  geom_point(aes(x=EUavemph$time,y=avehu$FR),color='blue') +
-  geom_line(aes(x=EUavemph$time,y=EUavemph$EUavempp),color='black') +
-  geom_line(aes(x=EUavemph$time,y=avehu$FR),color='blue',linetype = 2) + 
-  ggtitle("Employment rate indicator: 2006-2007")+
-  labs(y="France", x="Time")+
-  theme(axis.text.x=element_blank())
-gFR
-```
-The interpretation of the "Slower pace" pattern is straightforward as illustrated in the Eurofound report  "Monitoring convergence in the European Union Upward convergence in the EU: Concepts, measurements and indicators" (2018, p. 25).
-
-
-
-A second example relates to an indicator of type "low is better".
-To this end, let's consider the indicator Unemployment rate by sex, age and educational attainment - annual averages for which the data are stored in the *une_educ_a.xls* file (Subsection 4.2, Tutorial for analyzing convergence with the *convergEU* package). First, we import the data from the *xls* file as explained in details in the Tutorial (Subsection 4.2):
-```{r,echo=F}
-
+# notation of a pattern code, as in Eurofound (2023) WPEF23001: family (C, D, S),
+# sequential number within the family, then the direction of the EU average and of the MS
+patt_arrows <- c("\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2192", "\u2191\u2192", "\u2191\u2193", "\u2191\u2193", "\u2192\u2191", "\u2192\u2191", "\u2192\u2193", "\u2192\u2193", "\u2193\u2191", "\u2193\u2191", "\u2193\u2192", "\u2193\u2192", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2192", "\u2191\u2192", "\u2191\u2193", "\u2191\u2193", "\u2192\u2191", "\u2192\u2191", "\u2192\u2193", "\u2192\u2193", "\u2193\u2191", "\u2193\u2191", "\u2193\u2192", "\u2193\u2192", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2191", "\u2191\u2192", "\u2191\u2193", "\u2192\u2191", "\u2192\u2192", "\u2192\u2192", "\u2192\u2192", "\u2192\u2193", "\u2193\u2191", "\u2193\u2192", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193", "\u2193\u2193")
+patt_label <- function(k) {
+  fam <- ifelse(k <= 20, "C", ifelse(k <= 40, "D", "S"))
+  idx <- ifelse(k <= 20, k, ifelse(k <= 40, k - 20, k - 40))
+  ifelse(k >= 1 & k <= 59, paste0(fam, idx, patt_arrows[pmin(pmax(k, 1), 59)]), "inspect")
+}
+pat_lab <- pat_num
+pat_lab[-1] <- lapply(pat_num[-1], patt_label)
+pat_lab[1:6, 1:5]
 ```
 
-```{r, echo=TRUE}
-# library(readxl)
+Let's illustrate one of the obtained patterns in detail; to this end, we consider France ("FR")
+between 2006 and 2007:
+```{r}
+fr_code <- pat_num[["2006/2007"]][pat_num$Country == "FR"]
+fr_code
+patt_label(fr_code)
+```
+France is classified as pattern `r fr_code` (`r patt_label(fr_code)`). The row with this code in the
+table above describes the movement, which can be seen in the following plot, where the dashed blue
+line refers to France and the black solid line to the EU average:
+```{r, echo = FALSE, out.width = "70%"}
+plot_pattern(emp_20_64_MS, "FR", c(2006, 2007), "Employment rate: France, 2006-2007")
+```
+
+A typical use of the patterns is to count, for each Member State, how often it showed upward
+convergence or downward divergence over the whole period. For a *highBest* indicator these are
+codes 1–4 and 37–40:
+```{r}
+count_codes <- function(pat, codes) rowSums(sapply(pat[-1], function(v) v %in% codes))
+emp_summary <- data.frame(
+  Country = pat_num$Country,
+  upward_convergence  = count_codes(pat_num, 1:4),
+  downward_divergence = count_codes(pat_num, 37:40)
+)
+emp_summary <- emp_summary[order(-emp_summary$upward_convergence), ]
+knitr::kable(head(emp_summary, 10), row.names = FALSE)
+```
+
+## A second example: unemployment rate (*lowBest*)
+
+The second example relates to an indicator of type "low is better": the unemployment rate by sex,
+age and educational attainment (annual averages), stored in the *une_educ_a.xls* file (Subsection
+4.2, Tutorial for analyzing convergence with the *convergEU* package). First, we import the data
+from the *xls* file:
+```{r, echo = TRUE}
 file_name <- system.file("vign/une_educ_a.xls", package = "convergEU")
-myxls2<-read_excel(file_name,
-                   sheet="Data",range = "A12:AP22", na=":")
+myxls2 <- read_excel(file_name, sheet = "Data", range = "A12:AP22", na = ":")
 myxls2 <- dplyr::mutate(myxls2, `TIME/GEO` = as.numeric(`TIME/GEO`))
 ```
-where "une_educ_a.xls" specifies the path (eventually including disk unit or folders) in which the *xls* file is stored. Then, the cluster *EU27_2020* of **MS** is chosen, the data are checked for unsuited features, and missing values imputation is performed as follows:
-```{r, echo=TRUE}
-EU27estr<-convergEU_glb()$EU27_2020$memberStates$codeMS
-myxls<- dplyr::select(myxls2,`TIME/GEO`,all_of(EU27estr))
+Then, the cluster *EU27_2020* of **MS** is chosen, the data are checked for unsuited features, and
+missing values are imputed as follows:
+```{r, echo = TRUE}
+EU27estr <- convergEU_glb()$EU27_2020$memberStates$codeMS
+myxls <- dplyr::select(myxls2, `TIME/GEO`, all_of(EU27estr))
 check_data(myxls)
-myxls3<- dplyr::rename(myxls,time=`TIME/GEO`)
-myxlsf <- impute_dataset(myxls3, timeName ="time",
-                         countries=convergEU_glb()$EU27_2020$memberStates$codeMS,
+myxls3 <- dplyr::rename(myxls, time = `TIME/GEO`)
+myxlsf <- impute_dataset(myxls3, timeName = "time",
+                         countries = convergEU_glb()$EU27_2020$memberStates$codeMS,
                          headMiss = c("cut", "constant")[2],
                          tailMiss = c("cut", "constant")[2])$res
 check_data(myxlsf)
 ```
-in order to obtain the final dataset *myxlsf* for calculating patterns.
-
-The indicator *une_educ_a* is of type "low is better"; thus, the syntax to find the patterns is as follows:
+in order to obtain the final dataset *myxlsf*. The patterns are obtained exactly as before:
 ```{r}
-myres <-  ms_pattern_ori(myxlsf, "time",type="lowBest")
-```
-where the "\$res" component of the output contains the numerical labels for the patterns as well as their string labels:
-```{r }
-mypattl<-myres$res$mat_label_tags
-mypattn<-myres$res$mat_without_summaries
-mypattn
-mypattl
+pat_une <- ms_pattern_59(myxlsf, timeName = "time")
+pat_une_num <- pat_une$res$mat_num_tags
+pat_une_num[1:6, 1:5]
 ```
 
-For this indicator, let's take the time period 2015-2016 and the **MS** Finland ("FI") for which the obtained pattern is again "Slower pace":
+Let's take Finland ("FI") between 2015 and 2016:
 ```{r}
-mypattl$`2015/2016`[14]
+fi_code <- pat_une_num[["2015/2016"]][pat_une_num$Country == "FI"]
+patt_label(fi_code)
 ```
-
-
-In this case, given that the indicator is of type "low is better", the plot for the "Slower pace" pattern is:
-```{r,echo=FALSE,out.width="70%",fig.height=5,fig.width=5}
-matRaw <- select(myxlsf,-time)
-EUave <- cbind( select(myxlsf,time) ,EUave=apply(matRaw,1,mean))
-EUave1<-EUave[7:8,]
-avef<-matRaw[7:8, "FI"]
-
-gfr<-ggplot() + geom_point(aes(x=EUave1$time,y=EUave1$EUave),color='black') + 
-  geom_point(aes(x=EUave1$time,y=avef$FI),color='blue') +
-  geom_line(aes(x=EUave1$time,y=EUave1$EUave),color='black') + 
-  geom_line(aes(x=EUave1$time,y=avef$FI),color='blue',linetype = 2) + 
-  ggtitle("Unemployment rate indicator: 2015-2016")+
-  labs(y="Finland", x="Time")+
-  theme(axis.text.x=element_blank())
-gfr
+```{r, echo = FALSE, out.width = "70%"}
+plot_pattern(myxlsf, "FI", c(2015, 2016), "Unemployment rate: Finland, 2015-2016")
 ```
-where the dashed blue line refers to Finland and the black solid line refers to the EU. Recall that differently from the previous indicator of type "high is better", for this type of indicator the results for the  "Slower pace" pattern should be interpreted according to the assumption that "higher the indicator value, worse the considered socio/economic feature in a member country".
+Finland is classified as pattern `r fi_code` (`r patt_label(fi_code)`). Since the indicator is of type
+*lowBest*, a falling line is an improvement: the pattern describes the same movement as for any other
+indicator, but its interpretation in terms of better or worse performance is reversed.
 
-To further illustrate other possible patterns, consider again the first example related to the *emp_20_64_MS* dataset (indicators of type "high is better"). For example, let's take the time period 2011-2012 and the **MS** Portugal ("PT") for which the pattern is "Crossing":
+Accordingly, upward convergence and downward divergence correspond to codes 17–20 and 21–24:
 ```{r}
-mypattemp$`2011/2012`[23]
-```
-where the corresponding plot for this pattern is:
-```{r,echo=FALSE,out.width="70%",fig.height=5,fig.width=5}
-EUavemph1<-EUavemp[10:11,]
-avept<-emp_20_64_MS[10:11,c("PT")]
-gpt<-ggplot() + geom_point(aes(x=EUavemph1$time,y=EUavemph1$EUavempp),color='black') +
-  geom_point(aes(x=EUavemph1$time,y=avept$PT),color='blue') +
-  geom_line(aes(x=EUavemph1$time,y=EUavemph1$EUavempp),color='black') +
-  geom_line(aes(x=EUavemph1$time,y=avept$PT),color='blue',linetype = 2) + 
-  ggtitle("Employment rate indicator: 2011-2012")+
-  labs(y="Portugal", x="Time")+
-  theme(axis.text.x=element_blank())
-gpt
+une_summary <- data.frame(
+  Country = pat_une_num$Country,
+  upward_convergence  = count_codes(pat_une_num, 17:20),
+  downward_divergence = count_codes(pat_une_num, 21:24)
+)
+une_summary <- une_summary[order(-une_summary$upward_convergence), ]
+knitr::kable(head(une_summary, 10), row.names = FALSE)
 ```
 
-Similarly, for the member country Lithuania ("LT") in the same time period, the obtained pattern is now "Crossing reversed" and the plot for this pattern is:
-```{r,echo=FALSE,out.width="70%",fig.height=5,fig.width=5}
-avelt<-emp_20_64_MS[10:11,c("LT")]
-glt<-ggplot() + geom_point(aes(x=EUavemph1$time,y=EUavemph1$EUavempp),color='black') +
-  geom_point(aes(x=EUavemph1$time,y=avelt$LT),color='blue') +
-  geom_line(aes(x=EUavemph1$time,y=EUavemph1$EUavempp),color='black') +
-  geom_line(aes(x=EUavemph1$time,y=avelt$LT),color='blue',linetype = 2) + 
-  ggtitle("Employment rate indicator: 2011-2012")+
-  labs(y="Lithuania", x="Time")+
-  theme(axis.text.x=element_blank())
-glt
-```
-
-
-
-
-
-
-
-
-
-
+<br>
 
 # Types of convergence/ divergence within the convergEU package
 
@@ -357,20 +427,22 @@ According to the obtained results, for this type of indicator there is an eviden
 
 
 
-<br><br> 
+<br><br>
 
-**References**  
 
 <br>
-The following reference may be consulted to find further details on convergence:    
-  
-  * Eurofound (2018), Upward convergence in the EU: Concepts, measurements and indicators, Publications Office of the European Union, Luxembourg; by: Massimiliano Mascherini, Martina Bisello, Hans Dubois and Franz Eiffe.    
-  
+
+**References**
+
+<br>
+The following references may be consulted for further details on convergence:
+
+  * Eurofound (2018), Upward convergence in the EU: Concepts, measurements and indicators, Publications Office of the European Union, Luxembourg; by: Massimiliano Mascherini, Martina Bisello, Hans Dubois and Franz Eiffe.
+
+  * Eurofound (2023), ConvergEU – Description of Member States' patterns, Working paper WPEF23001, European Foundation for the Improvement of Living and Working Conditions, Dublin; by: Berta Mizsei.
+
   * Nedka D. Nikiforova, Federico M. Stefanini, Chiara Litardi, Eleonora Peruffo and Massimiliano Mascherini (2020) Tutorial: analysis of convergence with the convergEU package.
   Package vignette
-  URL https://www.eurofound.europa.eu/system/files/2022-04/introduction-to-the-convergeu-package-0.6.4-tutorial-v2-apr2022.pdf 
-  
-  
+  URL https://www.eurofound.europa.eu/system/files/2022-04/introduction-to-the-convergeu-package-0.6.4-tutorial-v2-apr2022.pdf
 
-<br><br>  
-  
+<br>

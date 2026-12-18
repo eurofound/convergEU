@@ -15,13 +15,12 @@ go_indica_fi(
   seleAggre = "EU27",
   x_angle = 45,
   data_res_download = FALSE,
-  auth = "A.Student",
+  auth = "Eurofound",
   dataNow = Sys.time(),
   outFile = NA,
   outDir = NA,
-  pdf_out = FALSE,
   workTB = NULL,
-  selfContained = TRUE,
+  selfContained = NA,
   eige_layout = FALSE,
   memStates = "quintiles_2026"
 )
@@ -50,7 +49,7 @@ if not pre-coded).}
 \item{x_angle}{axis orientation for time labels, default 45.}
 
 \item{data_res_download}{should data and results be written for analysts, default FALSE.
-Used by the redesigned fiche (indica_fi_5_2026.Rmd): when TRUE, a folder
+Used by the redesigned fiche: when TRUE, a folder
 \code{<outFile>_outputs} is created in \code{outDir} with all tables (CSV and
 Excel, coloured pattern sheet if 'openxlsx' is installed), the maps and the
 dynamics, summary and boxplot charts (PNG, and SVG if 'svglite' is installed),
@@ -59,7 +58,7 @@ plus \code{<outFile>-workspace.RData} containing \code{out_packed_list}
 fiche is written, which suits interactive uses such as a Shiny app.
 Older templates ignore this argument.}
 
-\item{auth}{author of this report, default 'A.Student'.}
+\item{auth}{author of this report, default 'Eurofound'.}
 
 \item{dataNow}{date of production of this country fiche, default is
 current time.}
@@ -68,20 +67,22 @@ current time.}
 
 \item{outDir}{output directory, eventually not existing (only one level allowed).}
 
-\item{pdf_out}{should a PDF copy of the fiche also be saved in \code{outDir}?
-Default FALSE. When TRUE the HTML fiche is printed with headless Chrome
-or Edge via \code{pagedown::chrome_print()}, which requires the
-'pagedown' package and a Chromium-based browser.}
-
 \item{workTB}{a tibble containing data.}
 
-\item{selfContained}{TRUE if just one file is desired}
+\item{selfContained}{TRUE for one self-contained HTML file, FALSE for an HTML file
+plus supporting files. NA (default) lets the template decide: the
+redesigned fiche is self-contained, older templates are not (as before).}
 
 \item{eige_layout}{TRUE if the EIGE layout is desired}
 
-\item{memStates}{Member States visualizations, one of 'quintiles_2026' (default),
-'quintiles', 'default' (these three require a pre-coded EU aggregate in
-\code{seleAggre}), 'custom', 'NUTS2_2021' or 'NUTS2_2024'.}
+\item{memStates}{fiche template: 'quintiles_2026' (default, redesigned fiche),
+'quintiles', 'default', 'custom', 'NUTS2_2021' or 'NUTS2_2024'.}
+}
+\value{
+a list with the usual three components: \code{res}, the path of the rendered
+  HTML file; \code{msg}; and \code{err}, NULL on success or a string describing the
+  problem. The function does not stop on errors, so it can be called safely from a
+  Shiny app: check \code{is.null(result$err)}.
 }
 \description{
 An auxiliary function to compile a rmarkdown file to produce the indicator fiche in
@@ -92,10 +93,13 @@ Note that most of function arguments are passed as strings of characters
 instead of object names. For example, if the object of a dataset
 in the workspace is myTB, the parameter is set like  workDF='myTB'
 instead of workDF=myTB as one may expect.
-Furthermore, the dataset must be complete, that is without missing values.
-Note also that Internet connection should be available when invoking the function
-to properly rendering the results in the html file. The fiches have been tested with
-the browsers Mozilla Firefox and Google Chrome.
+Furthermore, the dataset must be complete, that is without missing values
+(a column 'EU27_2020' with the weighted EU average, shown for context only,
+may have gaps).
+The redesigned fiche (\code{memStates = 'quintiles_2026'}) is a single self-contained
+HTML file that works offline once rendered; older templates may need an Internet
+connection to render maps. The fiches have been tested with the browsers
+Mozilla Firefox and Google Chrome.
 }
 \references{
 {\url{https://www.eurofound.europa.eu/system/files/2022-04/introduction-to-the-convergeu-package-0.6.4-tutorial-v2-apr2022.pdf}}

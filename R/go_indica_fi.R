@@ -7,10 +7,13 @@
 #' instead of object names. For example, if the object of a dataset
 #' in the workspace is myTB, the parameter is set like  workDF='myTB'
 #' instead of workDF=myTB as one may expect.
-#' Furthermore, the dataset must be complete, that is without missing values.
-#' Note also that Internet connection should be available when invoking the function
-#' to properly rendering the results in the html file. The fiches have been tested with
-#' the browsers Mozilla Firefox and Google Chrome.
+#' Furthermore, the dataset must be complete, that is without missing values
+#' (a column 'EU27_2020' with the weighted EU average, shown for context only,
+#' may have gaps).
+#' The redesigned fiche (\code{memStates = 'quintiles_2026'}) is a single self-contained
+#' HTML file that works offline once rendered; older templates may need an Internet
+#' connection to render maps. The fiches have been tested with the browsers
+#' Mozilla Firefox and Google Chrome.
 #'
 #' @param time_0 starting time.
 #' @param time_t ending time.
@@ -25,8 +28,8 @@
 #' @param seleAggre  selection of member states, default 'EU27' ('custom'
 #'                    if not pre-coded).
 #' @param x_angle axis orientation for time labels, default 45.
-#' @param data_res_download should data and results be written for analysts, default FALSE.
-#'        Used by the redesigned fiche (indica_fi_5_2026.Rmd): when TRUE, a folder
+#' @param data_res_download  should data and results be written for analysts, default FALSE.
+#'        Used by the redesigned fiche: when TRUE, a folder
 #'        \code{<outFile>_outputs} is created in \code{outDir} with all tables (CSV and
 #'        Excel, coloured pattern sheet if 'openxlsx' is installed), the maps and the
 #'        dynamics, summary and boxplot charts (PNG, and SVG if 'svglite' is installed),
@@ -34,29 +37,26 @@
 #'        (parameters, results, tables and ggplot objects). When FALSE only the HTML
 #'        fiche is written, which suits interactive uses such as a Shiny app.
 #'        Older templates ignore this argument.
-#' @param auth  author of this report, default 'A.Student'.
+#' @param auth  author of this report, default 'Eurofound'.
 #' @param dataNow date of production of this country fiche, default is
 #'                 current time.
 #' @param outFile name of the output file (without path), without extension.
 #' @param outDir  output directory, eventually not existing (only one level allowed).
-#' @param pdf_out should a PDF copy of the fiche also be saved in \code{outDir}?
-#'        Default FALSE. When TRUE the HTML fiche is printed with headless Chrome
-#'        or Edge via \code{pagedown::chrome_print()}, which requires the
-#'        'pagedown' package and a Chromium-based browser.
 #' @param workTB   a tibble containing data.
-#' @param selfContained  TRUE if just one file is desired
+#' @param selfContained  TRUE for one self-contained HTML file, FALSE for an HTML file
+#'        plus supporting files. NA (default) lets the template decide: the
+#'        redesigned fiche is self-contained, older templates are not (as before).
 #' @param eige_layout TRUE if the EIGE layout is desired
-#' @param memStates Member States visualizations, one of 'quintiles_2026' (default),
-#'        'quintiles', 'default' (these three require a pre-coded EU aggregate in
-#'        \code{seleAggre}), 'custom', 'NUTS2_2021' or 'NUTS2_2024'.
-#'
+#' @param memStates fiche template: 'quintiles_2026' (default, redesigned fiche),
+#'        'quintiles', 'default', 'custom', 'NUTS2_2021' or 'NUTS2_2024'.
+#' @return a list with the usual three components: \code{res}, the path of the rendered
+#'   HTML file; \code{msg}; and \code{err}, NULL on success or a string describing the
+#'   problem. The function does not stop on errors, so it can be called safely from a
+#'   Shiny app: check \code{is.null(result$err)}.
 #'
 #' @references{\url{https://www.eurofound.europa.eu/system/files/2022-04/introduction-to-the-convergeu-package-0.6.4-tutorial-v2-apr2022.pdf}}
 #'
-#'
-#'
 #' @export
-#'
 #'
 go_indica_fi <-  function(
   time_0 = NA,
@@ -69,218 +69,121 @@ go_indica_fi <-  function(
   seleAggre = 'EU27',
   x_angle =  45,
   data_res_download =  FALSE,
-  auth = 'A.Student',
-  dataNow =  Sys.time(), #'2019/01/31',
+  auth = 'Eurofound',
+  dataNow =  Sys.time(),
   outFile = NA,
   outDir = NA,
-  pdf_out = FALSE,
   workTB = NULL,
-  selfContained = TRUE,
+  selfContained = NA,
   eige_layout = FALSE,
-  memStates = 'quintiles_2026'# ('quintiles', 'default', 'custom', 'NUTS2_2021', 'NUTS2_2024')
+  memStates = 'quintiles_2026'
 ){
+  # errors are returned in $err (convergEU convention) instead of stopping,
+  # so that interactive callers such as a Shiny app keep running
+  fail <- function(msg) {
+    obj_out <- convergEU_glb()$tmpl_out
+    obj_out$err <- msg
+    obj_out
+  }
   if(is.na(workDF) & (!is.null(workTB))){
     curTB <-  workTB
   }else if(!is.na(workDF) & is.null(workTB)){
+    if (!exists(workDF, envir = .GlobalEnv)) {
+      return(fail(paste0("Error: dataset '", workDF, "' not found in the global environment.")))
+    }
     curTB <- get(workDF,envir = .GlobalEnv)
     workTB <- curTB
   }else{
-    stop("Error while specifying data.")
+    return(fail("Error while specifying data: give either workDF (a name) or workTB (a tibble), not both."))
   }
-  # check if missing values are present
-  if( any(!stats::complete.cases(curTB))){
-    obj_out <- convergEU_glb()$tmpl_out
-    obj_out$err <- paste("Error: one or more missing values (NAs) in the dataframe. ",
-                    "Please perform imputation of missing values (NA) before making fiches.")
-    return(obj_out)
+  # check missing values only where they matter: the weighted EU average (EU27_2020),
+  # shown in the fiche for context only, may have gaps
+  na_check_cols <- setdiff(names(curTB), "EU27_2020")
+  if( any(!stats::complete.cases(curTB[, na_check_cols, drop = FALSE]))){
+    return(fail(paste("Error: one or more missing values (NAs) in the dataframe. ",
+                      "Please perform imputation of missing values (NA) before making fiches.")))
   }
   #
-  EUst <- c('EU27', 'EU28', 'EU27_2019', 'EU27', 'EU25', 'EA19', 'EU12', 'EU15')
-  sourceFilecss <- system.file("extdata", "EUF.css", package = "convergEU")
-  if(eige_layout){
-     sourceFile1 <- system.file("extdata", "indica_fi_2_eige.Rmd", package = "convergEU")
-  }else{
-    if(memStates == 'quintiles_2026' && seleAggre %in% EUst)
-    {
-      sourceFile1 <- system.file("extdata", "indica_fi_5_2026.Rmd", package = "convergEU")
-    }else if(memStates == 'quintiles' && seleAggre %in% EUst)
-    {
-      sourceFile1 <- system.file("extdata", "indica_fi_3.Rmd", package = "convergEU")
-    }else if(memStates == 'default'  && seleAggre %in% EUst)
-    {
-      sourceFile1 <- system.file("extdata", "indica_fi_21.Rmd", package = "convergEU")
-    }else if(memStates == 'custom')
-    {
-      sourceFile1 <- system.file("extdata", "indica_fi_4.Rmd", package = "convergEU")
-    }else if(memStates == 'NUTS2_2021')
-    {
-      sourceFile1 <- system.file("extdata", "indica_fi_4.Rmd", package = "convergEU")
-    }else if(memStates == 'NUTS2_2024')
-    {
-      sourceFile1 <- system.file("extdata", "indica_fi_NUTS2.Rmd", package = "convergEU")
-    }else{
-      stop("No fiche template for memStates = '", memStates,
-           "' with seleAggre = '", seleAggre, "'. ",
-           "Pre-coded EU aggregates are: ", paste(unique(EUst), collapse = ", "), ".")
+  # ---- choose the template --------------------------------------------------
+  EUst <- c('EU27_2020', 'EU27', 'EU28', 'EU27_2019', 'EU25', 'EA19', 'EU12', 'EU15')
+  template <- if (eige_layout) {
+    "indica_fi_2_eige.Rmd"
+  } else {
+    switch(memStates,
+           quintiles_2026 = if (seleAggre %in% EUst) "indica_fi_EU27.Rmd" else NA,
+           #quintiles      = if (seleAggre %in% EUst) "indica_fi_3.Rmd" else NA,
+           #default        = if (seleAggre %in% EUst) "indica_fi_21.Rmd" else NA,
+           custom         = "indica_fi_4.Rmd",
+           NUTS2_2021     = "indica_fi_4.Rmd",
+           NUTS2_2024     = "indica_fi_NUTS2_2024.Rmd",
+           NA)
+  }
+  if (is.na(template)) {
+    return(fail(paste0("Error: no fiche template for memStates = '", memStates, "' with seleAggre = '",
+                       seleAggre, "'. Use one of ", paste(EUst, collapse = ", "), " or memStates = 'custom'.")))
+  }
+  sourceFile1 <- system.file("extdata", template, package = "convergEU")
+  if (!nzchar(sourceFile1)) {
+    return(fail(paste0("Error: template '", template, "' not found in the installed convergEU package.")))
+  }
+  new_fiche <- template == "indica_fi_EU27.Rmd"
+  #
+  # ---- output names and folder ---------------------------------------------------
+  if (is.na(outFile)) {
+    outFile <- paste0("indica-fi-", seleAggre, "-", indicaT, "-", time_0, "-", time_t)
+  }
+  outFile2 <- paste0(outFile, ".html")
+  if (is.na(outDir)) {
+    outDir <- file.path(getwd(), "out_dir_counvergEU")
+  }
+  if (!dir.exists(outDir) && !dir.create(outDir, showWarnings = FALSE)) {
+    return(fail(paste0("Error: the output directory '", outDir, "' could not be created.")))
+  }
+  outPF <- file.path(outDir, outFile2)
+  #
+  # ---- copy the template (rendered from outDir) ----------------------------------
+  sourcePF1 <- file.path(outDir, template)
+  file.copy(from = sourceFile1, to = sourcePF1, overwrite = TRUE,
+            recursive = FALSE, copy.mode = TRUE, copy.date = FALSE)
+  #
+  # ---- supporting files: only the older templates need them next to the Rmd -------
+  # (the redesigned fiche finds its logo, pattern pictures, Chart.js and map
+  #  boundaries in the installed package by itself)
+  if (!new_fiche) {
+    support <- c("EUF.css", "eurofound.jpg",
+                 "beta_convergence.png", "coef_of_variation.png", "delta_convergence.png",
+                 "standard_deviation.png", "legend.png",
+                 "gg_patt_conv_annotated.png", "gg_patt_div_annotated.png", "gg_patt_same_annotated.png",
+                 "eige_logo-share.jpg", "white_rectangle.png",
+                 "indica_fi_2_sigma.Rmd", "indica_fi_2_beta.Rmd", "indica_fi_2_nobeta.Rmd",
+                 "indica_fi_2_delta.Rmd", "indica_fi_2_gamma.Rmd")
+    for (f in support) {
+      src <- system.file("extdata", f, package = "convergEU")
+      if (nzchar(src)) {
+        file.copy(from = src, to = file.path(outDir, f), overwrite = TRUE,
+                  recursive = FALSE, copy.mode = TRUE, copy.date = FALSE)
+      }
     }
   }
-  if (!nzchar(sourceFile1)) {
-    stop("Fiche template not found in the installed convergEU package.")
-  }
-  sourceFile2 <- system.file("extdata", "eurofound.jpg", package = "convergEU")
-  formula1 <- system.file("extdata", "beta_convergence.png", package = "convergEU")
-  formula2 <- system.file("extdata", "coef_of_variation.png", package = "convergEU")
-  formula3 <- system.file("extdata", "delta_convergence.png", package = "convergEU")
-  formula4 <- system.file("extdata", "standard_deviation.png", package = "convergEU")
-  formula5 <- system.file("extdata", "legend.png", package = "convergEU")
-  sourceFilePatt1 <- system.file("extdata", "gg_patt_conv_annotated.png", package = "convergEU")
-  sourceFilePatt2 <- system.file("extdata", "gg_patt_div_annotated.png", package = "convergEU")
-  sourceFilePatt3 <- system.file("extdata", "gg_patt_same_annotated.png", package = "convergEU")
-  sourceFile2eige <- system.file("extdata", "eige_logo-share.jpg", package = "convergEU")
-  sourceFile3eige <- system.file("extdata", "white_rectangle.png", package = "convergEU")
-  # conditional files
-  sourceFile71 <- system.file("extdata", "indica_fi_2_sigma.Rmd", package = "convergEU")
-  sourceFile72 <- system.file("extdata", "indica_fi_2_beta.Rmd", package = "convergEU")
-  sourceFile73 <- system.file("extdata", "indica_fi_2_nobeta.Rmd", package = "convergEU")
-  sourceFile74 <- system.file("extdata", "indica_fi_2_delta.Rmd", package = "convergEU")
-  sourceFile75 <- system.file("extdata", "indica_fi_2_gamma.Rmd", package = "convergEU")
   #
-  if (is.na(outFile)) {
-    outFile2 <- paste0("indica-fie-",seleAggre,"-", indicaT, "-", time_0,"-",time_t, ".html")
-    outFile <- paste0("indica-fi-",seleAggre,"-", indicaT, "-", time_0,"-",time_t)
-  }else{
-    outFile2 <- paste0(outFile,".html")
+  # ---- output options -----------------------------------------------------------
+  # NA: the redesigned fiche keeps its own settings (self-contained, no MathJax);
+  #     older templates keep the previous default (not self-contained).
+  if (is.na(selfContained)) selfContained <- if (new_fiche) NA else FALSE
+  myOutOpt <- if (is.na(selfContained)) {
+    NULL
+  } else if (new_fiche) {
+    list(self_contained = selfContained)
+  } else if (selfContained) {
+    list(self_contained = TRUE, mathjax = "default")
+  } else {
+    list(self_contained = FALSE, mathjax = "local")
   }
-  if (is.na(outDir)) {
-    outDir <- file.path(getwd(),"out_dir_counvergEU")
-  }
-  # check
-  resDE <- dir.exists(outDir)
-  if (!resDE) {
-    dir.create(outDir, FALSE)
-  }
-  # full path
-  outPF <- file.path(outDir,outFile2)
-  outFcss <- file.path(outDir,"EUF.css")
-  # the copy in outDir keeps the name of the template selected above
-  sourcePF1 <- file.path(outDir, basename(sourceFile1))
-  sourcePF2 <- file.path(outDir,"eurofound.jpg")
-  sourceF1 <- file.path(outDir,"beta_convergence.png")
-  sourceF2 <- file.path(outDir,"coef_of_variation.png")
-  sourceF3 <- file.path(outDir,"delta_convergence.png")
-  sourceF4 <- file.path(outDir,"standard_deviation.png")
-  sourceF5 <- file.path(outDir,"legend.png")
-  sourcePFP1 <- file.path(outDir,"gg_patt_conv_annotated.png")
-  sourcePFP2 <- file.path(outDir,"gg_patt_div_annotated.png")
-  sourcePFP3 <- file.path(outDir,"gg_patt_same_annotated.png")
-  sourcePF2eige   <- file.path(outDir,"eige_logo-share.jpg")
-  sourcePF2eige_wt   <- file.path(outDir,"white_rectangle.png")
   #
-  sourcePF71 <- file.path(outDir,"indica_fi_2_sigma.Rmd")
-  sourcePF72 <- file.path(outDir,"indica_fi_2_beta.Rmd")
-  sourcePF73 <- file.path(outDir,"indica_fi_2_nobeta.Rmd")
-  sourcePF74 <- file.path(outDir,"indica_fi_2_delta.Rmd")
-  sourcePF75 <- file.path(outDir,"indica_fi_2_gamma.Rmd")
-    file.copy(from = sourceFile1,
-              to = sourcePF1,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFile2,
-              to = sourcePF2,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = formula1,
-              to = sourceF1,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = formula2,
-              to = sourceF2,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = formula3,
-              to = sourceF3,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = formula4,
-              to = sourceF4,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = formula5,
-              to = sourceF5,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFilePatt1,
-              to = sourcePFP1,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFilePatt2,
-              to = sourcePFP2,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFilePatt3,
-              to = sourcePFP3,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFile2eige,
-              to = sourcePF2eige,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFile3eige,
-              to = sourcePF2eige_wt,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFile71,
-              to = sourcePF71,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFile72,
-              to = sourcePF72,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFile73,
-              to = sourcePF73,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFile74,
-              to = sourcePF74,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFile75,
-              to = sourcePF75,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-    file.copy(from = sourceFilecss,
-              to = outFcss,
-              overwrite = TRUE,
-              recursive = FALSE,
-              copy.mode = TRUE, copy.date = FALSE);
-  #
-  if(selfContained){
-     myOutOpt <- list(self_contained = TRUE,
-                      mathjax ="default")
-  }else{
-    myOutOpt <- list(self_contained = FALSE,
-         mathjax = 'local')
-  }
-  # go with rendering
-  rmarkdown::render(sourcePF1,
+  # ---- render -------------------------------------------------------------------
+  # errors raised while the fiche is computed (e.g. a year missing from the data)
+  # are caught and returned in $err
+  res <- tryCatch(rmarkdown::render(sourcePF1,
                     params = list(
                       dataNow = dataNow,
                       workingDF = workDF,
@@ -296,22 +199,18 @@ go_indica_fi <-  function(
                       auth = auth,
                       outFile = outFile,
                       outDir = outDir,
-                      pdf_out = pdf_out,
                       workTB = workTB,
                       memStates = memStates
                     ),
                     output_options = myOutOpt,
                     output_file = outPF,
-                    encoding = "UTF-8")
-  # optional PDF version of the fiche, only when explicitly requested
-  # printed with headless Chrome/Edge so charts, maps and print CSS are kept
-  if (isTRUE(pdf_out)) {
-    if (!requireNamespace("pagedown", quietly = TRUE)) {
-      stop("pdf_out = TRUE requires the 'pagedown' package and Chrome or Edge.")
-    }
-    pagedown::chrome_print(outPF,
-                           output = file.path(outDir, paste0(outFile, ".pdf")))
+                    encoding = "UTF-8",
+                    quiet = TRUE),
+    error = function(e) e)
+  if (inherits(res, "error")) {
+    return(fail(paste("Error while rendering the fiche:", conditionMessage(res))))
   }
-  invisible(outPF)
+  obj_out <- convergEU_glb()$tmpl_out
+  obj_out$res <- res
+  obj_out
 }
-

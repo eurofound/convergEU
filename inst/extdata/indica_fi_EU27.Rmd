@@ -13,7 +13,7 @@ params:
       time_t: 2018
       timeName: 'time'
       indiType: 'highBest'
-      indicaT: 'Employment rate 20-64 years old 2008-2018'
+      indicaT: 'Employment rate 20-64 years old, 2008-2018'
       seleMeasure: 'all'
       seleAggre: 'EU27_2020'
       x_angle: 45
@@ -23,14 +23,14 @@ params:
       outDir: "."
       pdf_out: FALSE
       workTB: !r convergEU::emp_20_64_MS
-      memStates: 'quintiles_2026'
+      memStates: 'quintiles'
 ---
 
 <!--
-  convergEU - redesigned indicator fiche (indica_fi_5_2026.Rmd)
+  convergEU - redesigned indicator fiche (indica_fi_5.Rmd)
 
   * Same params as indica_fi_3.Rmd, so it can be rendered by go_indica_fi()
-    or directly with rmarkdown::render("indica_fi_5_2026.Rmd", params = list(...)).
+    or directly with rmarkdown::render("indica_fi_5.Rmd", params = list(...)).
   * All numbers are computed with convergEU; charts are drawn client-side with
     Chart.js from data serialised to JSON (no child Rmd files, no webshot/leaflet).
   * Narrative boxes are generated from the results (descriptive only, no causal
@@ -46,7 +46,7 @@ params:
 -->
 
 ```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, dev="cairo_pdf")
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
 
 library(convergEU)
 library(dplyr)
@@ -54,7 +54,6 @@ library(tidyr)
 library(jsonlite)
 library(htmltools)
 library(stats)
-#' @importFrom stats ave
 
 # ---------- small helpers ---------------------------------------------------
 emit <- function(...) knitr::asis_output(htmltools::htmlPreserve(paste0(..., collapse = "")))
@@ -62,7 +61,7 @@ esc  <- function(x) htmltools::htmlEscape(as.character(x))
 fmt  <- function(x, d = 2) formatC(as.numeric(x), format = "f", digits = d, big.mark = ",")
 sgn  <- function(x, d = 2) {
   x <- as.numeric(x)
-  paste0(ifelse(x > 0, "+", ifelse(x < 0, "-", "")), fmt(abs(x), d))
+  paste0(ifelse(x > 0, "+", ifelse(x < 0, "−", "")), fmt(abs(x), d))
 }
 fmt_date <- function(x) tryCatch(format(as.Date(x), "%d %B %Y"), error = function(e) as.character(x))
 cap1 <- function(x) paste0(toupper(substr(x, 1, 1)), substr(x, 2, nchar(x)))
@@ -112,7 +111,11 @@ assign("sd_enne", function(v) { n <- length(v); stats::sd(v) * sqrt((n - 1) / n)
        envir = .GlobalEnv)
 assign("CV_enne", function(v) 100 * sd_enne(v) / mean(v), envir = .GlobalEnv)
 
-policy_target<-ifelse(params$indiType =="highBest", "maximisation direction", "minimisation direction")
+# p-values: very small values shown as "<0.001" instead of 0.000 ("&lt;" is "<" in HTML)
+fmt_p <- function(p) if (is.na(p)) "n.a." else if (p < 0.001) "&lt;0.001" else fmt(p, 3)  #Why &lt; and not <: these strings go straight into the page's #HTML, where a bare < can be read as the start of a tag and make the text vanish. &lt; displays as "<". For the same reason, use fmt_p() and p_txt() only in #the HTML parts.
+p_txt <- function(p) if (!is.na(p) && p < 0.001) "p &lt; 0.001" else paste0("p = ", fmt_p(p))
+
+policy_target<-ifelse(params$indiType =="highBest", "Maximisation (expected performance increase)", "Minimisation (expected performance decrease)")
 dataset_name <- if (is.null(params$workingDF) || is.na(params$workingDF) || !nzchar(params$workingDF)) {
   "data supplied directly (workTB)"
 } else {
@@ -221,10 +224,18 @@ if (aggregation != "custom") {
   if (length(missing_ms) > 0) stop("Countries missing from workTB: ", paste(missing_ms, collapse = ", "))
   ms_names <- convergEU_glb()[[aggregation]]$memberStates
 } else {
-  sele_ms  <- setdiff(names(wkDF1), timeName)
+  sele_ms  <- setdiff(names(wkDF1), c(timeName, "EU27_2020"))   # weighted EU average is never a unit
   ms_names <- dplyr::tibble(MS = sele_ms, codeMS = sele_ms)
 }
 wkDF2 <- wkDF1[, c(timeName, sele_ms)]
+
+# Weighted EU average, shown for context only when the data has a column 'EU27_2020'
+# (as in Eurostat datasets). It never enters the convergence measures, and gaps are allowed.
+wavg_label <- "EU27 weighted average"
+has_wavg <- "EU27_2020" %in% names(wkDF1)
+wavg <- if (has_wavg) suppressWarnings(as.numeric(unlist(wkDF1[["EU27_2020"]]))) else rep(NA_real_, nrow(wkDF1))
+if (all(is.na(wavg))) has_wavg <- FALSE
+wavg0 <- wavg[1]; wavgT <- wavg[length(wavg)]
 if (any(!stats::complete.cases(wkDF2))) stop("Missing values in workTB: impute before making the fiche.")
 if (!all(c(ptime_0, ptime_t) %in% wkDF2[[timeName]])) stop("time_0 or time_t not present in the data.")
 
@@ -266,8 +277,8 @@ if (!is.null(sigCores$err)) stop(sigCores$err)
 sig  <- sigCores$res
 avg  <- sig$mean
 diffeAve <- avg[nYrs] - avg[1]
-labelAveDelta <- if (diffeAve == 0) "unchanged" else
-  if ((diffeAve > 0) == better_if_up) "upward change" else "downward change"
+labelAveDelta <- if (diffeAve == 0) "Unchanged" else
+  if ((diffeAve > 0) == better_if_up) "Upward change" else "Downward change"
 ms_up   <- sele_ms[(yT - y0) >= 0]
 ms_down <- sele_ms[(yT - y0) <  0]
 
@@ -366,9 +377,9 @@ overall <- if (length(measure_res) == 0) "n.a." else
   if (all(measure_res == "convergence")) "Convergence" else
   if (all(measure_res == "divergence")) "Divergence" else "Mixed"
 overall_sub <- paste(c(
-  if (beta_ok) paste("Beta", substr(label_beta, 1, 4)),
-  if (semaforo$sigma) paste("Sigma", if (measure_res[["sigma"]] == "mixed") "mixed" else substr(measure_res[["sigma"]], 1, 4)),
-  if (semaforo$delta) paste("Delta", substr(label_delta, 1, 4))
+  if (beta_ok) paste("β", substr(label_beta, 1, 4)),
+  if (semaforo$sigma) paste("σ", if (measure_res[["sigma"]] == "mixed") "mixed" else substr(measure_res[["sigma"]], 1, 4)),
+  if (semaforo$delta) paste("δ", substr(label_delta, 1, 4))
 ), collapse = " · ")
 ```
 
@@ -397,8 +408,8 @@ patt_highlight <- if (better_if_up) {
     `23` = "dn2", `24` = "dn2", `21` = "dn1", `22` = "dn1")
 }
 hl_of <- function(k) { h <- unname(patt_highlight[as.character(k)]); ifelse(is.na(h), "none", h) }
-hl_word <- c(up2 = "upward convergence (dark)", up1 = "upward convergence (light)",
-             dn1 = "downward divergence (light)", dn2 = "downward divergence (dark)", none = "")
+hl_word <- c(up2 = "Upward convergence (dark)", up1 = "Upward convergence (light)",
+             dn1 = "Downward divergence (light)", dn2 = "Downward divergence (dark)", none = "")
 
 dir_word <- function(d) ifelse(d == 0, "unchanged", ifelse((d > 0) == better_if_up, "improved", "worsened"))
 arrow_of <- function(d) ifelse(d > 0, "↑", ifelse(d < 0, "↓", "→"))
@@ -416,8 +427,8 @@ cell_tip <- function(cc, k, ms, eu, y1, y2) {
 cell_html <- function(cc, k, ms, eu, y1, y2, extra_class = "") {
   paste0('<td class="pc pc-', hl_of(k), ' fam-', patt_fam(k), extra_class, '" title="',
          esc(cell_tip(cc, k, ms, eu, y1, y2)), '"><span class="pl">', patt_lab(k),
-         '</span><span class="ar"><b class="ms">', arrow_of(ms[2] - ms[1]), '</b><b class="eu">',
-         arrow_of(eu[2] - eu[1]), '</b></span></td>')
+         '</span><span class="ar"><b class="eu">', arrow_of(eu[2] - eu[1]), '</b><b class="ms">',
+         arrow_of(ms[2] - ms[1]), '</b></span></td>')
 }
 
 # --- year-by-year patterns + first/last ------------------------------------
@@ -519,7 +530,7 @@ tm_cell <- function(i, j) {             # i = quintile t0, j = quintile tT
   paste0('<td class="', cls, '">', inner, '</td>')
 }
 trans_html <- paste0(
-  '<div class="sub-label">Quintile transitions - rows: cluster in ', ptime_0, ' - columns: cluster in ', ptime_t, '</div>',
+  '<div class="sub-label">Quintile transitions · rows: cluster in ', ptime_0, ' · columns: cluster in ', ptime_t, '</div>',
   '<div class="pm-wrap" style="border:none"><table class="tm"><thead><tr><th></th>',
   paste0('<th>Q', 1:5, c(" lagging", "", "", "", " top"), '</th>', collapse = ""), '</tr></thead><tbody>',
   paste0(vapply(5:1, function(i) paste0('<tr><th>Q', i, '</th>',
@@ -548,6 +559,7 @@ yr_stats <- do.call(rbind, lapply(seq_len(nYrs), function(r) {
              stringsAsFactors = FALSE)
 }))
 bw_gap <- abs(yr_stats$best - yr_stats$worst)
+if (has_wavg) yr_stats$weighted_average <- wavg
 ```
 
 ```{r narratives}
@@ -568,23 +580,45 @@ narr_avg <- paste0(
   "The average reached its highest value in ", yr_max_avg, " (", fmt(max(avg)), ") and its lowest in ",
   yr_min_avg, " (", fmt(min(avg)), "). Countries with an increase between ", ptime_0, " and ", ptime_t,
   ": ", lst(ms_up, 10), ". Countries with a decrease: ", lst(ms_down, 10), ". ",
+  "The unweighted mean is used in the calculation of sigma convergence. Combining the change in the mean with the change in dispersion, the Eurofound framework classifies the period as <strong>",
+  tolower(label_codi_sd), "</strong> using the standard deviation, and <strong>", tolower(label_codi_cv),
+  "</strong> using the coefficient of variation. More detail on sigma convergence can be found in section 04 and in the appendix.",
   "The best performer was ", yr_stats$best_code[1], " in ", ptime_0, " (", fmt(yr_stats$best[1]), ") and ",
   yr_stats$best_code[nYrs], " in ", ptime_t, " (", fmt(yr_stats$best[nYrs]), "); the weakest was ",
   yr_stats$worst_code[1], " (", fmt(yr_stats$worst[1]), ") and ", yr_stats$worst_code[nYrs], " (",
   fmt(yr_stats$worst[nYrs]), "). The distance between best and worst went from ", fmt(bw_gap[1]), " to ",
-  fmt(bw_gap[nYrs]), ".")
+  fmt(bw_gap[nYrs]), ".",
+  if (has_wavg && !is.na(wavg0) && !is.na(wavgT)) {
+    gw <- wavgT - avg[nYrs]
+    close_w <- abs(gw) < 0.005 * max(abs(avg[nYrs]), 1e-9)
+    larger <- if (identical(unit_level, 2L)) "regions" else "Member States"
+    paste0(" The ", wavg_label, " (EU27_2020, as supplied in the data) went from ", fmt(wavg0), " to ", fmt(wavgT),
+           " (", sgn(wavgT - wavg0), "). In ", ptime_t, " it was ",
+           if (close_w) paste0("close to the unweighted average, so larger and smaller ", larger,
+                               " performed similarly on average.")
+           else paste0(fmt(abs(gw)), if (gw > 0) " above" else " below", " the unweighted average: the larger ",
+                       larger, " performed ", if ((gw > 0) == better_if_up) "better" else "worse",
+                       " on average than the smaller ones."))
+  } else if (has_wavg) paste0(" The ", wavg_label, " is not available for both ", ptime_0, " and ", ptime_t, ".") else "")
 
 if (beta_ok) {
-  g_rate <- setNames(beta_pts$deltaIndic, beta_pts$countries)
+  g_rate <- setNames(beta_pts$deltaIndic, beta_pts$countries)   # average annual log change
+  g_pct  <- 100 * (exp(g_rate) - 1)                             # the same, as average annual % change
+  chg_txt <- function(cc) paste(paste0(cc, " (", sgn(g_pct[cc], 1), "% a year)"), collapse = ", ")
+  up_c <- names(sort(g_rate[g_rate > 0], decreasing = TRUE))
+  dn_c <- names(sort(g_rate[g_rate < 0]))
+  movers_txt <- paste0(
+    if (length(up_c)) paste0("Largest average annual increases: ", chg_txt(head(up_c, 3)), ". ")
+    else "No country recorded an increase. ",
+    if (length(dn_c)) paste0("Largest average annual decreases: ", chg_txt(head(dn_c, 3)), ". ")
+    else "No country recorded a decrease. ")
   narr_beta <- paste0(
-    "The estimated beta coefficient is ", fmt(beta1, 4), " (p = ", fmt(beta_p, 3), "). ",
-    if (beta1 <= 0 & indiType=="highBest") "The negative sign indicates catching-up: countries starting from lower values grew faster on average."
-    else if(beta1 <= 0 & indiType=="lowBest") "The negative sign indicates catching-up: countries starting from higher values decreased faster on average (this is a minismation target)."
-    else "The positive sign indicates that countries did not move together toward the policy target; i.e. no catching-up. ",
+    "The estimated beta coefficient is ", fmt(beta1, 4), "(", p_txt(beta_p), "). ",
+    if (beta1 <= 0) "The negative sign indicates catching-up: countries starting from lower values grew faster on average. "
+    else "The positive sign indicates that countries starting from higher values grew faster on average, i.e. no catching-up. ",
     if (beta_sig) "The coefficient is statistically significant at the 5% level. "
     else "The coefficient is not statistically significant at the 5% level, so the result should be read with caution. ",
-    "Fastest average annual log-growth: ", lst(names(sort(g_rate, decreasing = TRUE))[1:3]),
-    "; slowest: ", lst(names(sort(g_rate))[1:3]), ". The adjusted R² is ",
+    "movers_txt, The adjusted R² is ",
     fmt(betaRes$res$adj.r.squared, 3), ".")
 }
 
@@ -599,7 +633,7 @@ if (semaforo$sigma) {
     " (CV), and was lowest in ", years[which.min(sig$stdDev)], " (SD) and ", years[which.min(cv)], " (CV). ",
     "The interquartile range (middle half of the countries) went from ", fmt(yr_stats$q3[1] - yr_stats$q1[1]), " to ",
     fmt(yr_stats$q3[nYrs] - yr_stats$q1[nYrs]), ". ",
-    if (nzchar(yr_stats$outside_whiskers[nYrs])) paste0("Outside the boxplot whiskers in ", ptime_t, ": ",
+    if (nzchar(yr_stats$outside_whiskers[nYrs])) paste0("Countries are placed outside the boxplot whiskers when they are outliers ", ptime_t, ": ",
       gsub("/", ", ", yr_stats$outside_whiskers[nYrs]), ".") else
       paste0("No country lies outside the boxplot whiskers in ", ptime_t, "."))
 }
@@ -634,8 +668,8 @@ narr_ms <- paste0(
   n_cell("D", "worsened"), " worsened while diverging from it; ", sum(fl_fam == "C"), " converged, ",
   sum(fl_fam == "D"), " diverged and ", sum(fl_fam == "S"), " kept the same gap. ",
   "Using the upward/downward highlighting of the fiche, ", n_hl[["up2"]] + n_hl[["up1"]],
-  " show upward convergence (", lst(row_order[hl_of(fl_code[row_order]) %in% c("up2", "up1")], 8), ") and ",
-  n_hl[["dn2"]] + n_hl[["dn1"]], " downward divergence (", lst(row_order[hl_of(fl_code[row_order]) %in% c("dn2", "dn1")], 8), "). ",
+  " show upward convergence (", lst(row_order[hl_of(fl_code[row_order]) %in% c("up2", "up1")], 28), ") and ",
+  n_hl[["dn2"]] + n_hl[["dn1"]], " downward divergence (", lst(row_order[hl_of(fl_code[row_order]) %in% c("dn2", "dn1")], 28), "). ",
   "In the gap chart, ", length(closer), " moved closer to the average and ", length(further), " moved further away",
   if (length(further)) paste0("; the largest widening was in ",
     lst(head(ga$code[order(abs(ga$gT) - abs(ga$g0), decreasing = TRUE)], 3)), ".") else ".")
@@ -661,7 +695,8 @@ fiche <- list(
   stats = list(median = yr_stats$median, q1 = yr_stats$q1, q3 = yr_stats$q3,
                wlo = yr_stats$whisker_lo, whi = yr_stats$whisker_hi,
                best = yr_stats$best, bestCode = yr_stats$best_code,
-               worst = yr_stats$worst, worstCode = yr_stats$worst_code)
+               worst = yr_stats$worst, worstCode = yr_stats$worst_code),
+  wavg = if (has_wavg) wavg else NULL, wavgLabel = wavg_label
 )
 fiche_json <- jsonlite::toJSON(fiche, auto_unbox = TRUE, digits = NA, null = "null", na = "null")
 
@@ -704,6 +739,8 @@ h1,h2,h4,p{margin:0}
 .pill{font-size:11px;padding:3px 10px;border-radius:20px;border:.5px solid rgba(255,255,255,.25);color:rgba(255,255,255,.78)}
 .pill a{color:inherit}
 .scorecard{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--border)}
+.score-res{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:4px;font-size:11px;color:var(--text2)}
+.score-res .score-badge{margin-top:0;padding:1px 7px}
 .score-cell{padding:1.25rem 1.5rem;border-right:.5px solid var(--border)}
 .score-cell:last-child{border-right:none}
 .score-label{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--text3);margin-bottom:4px}
@@ -844,7 +881,7 @@ emit('
 </div>
 <div class="cover-pills">
 <span class="pill">R package: <a href="https://cran.r-project.org/package=convergEU">convergEU</a> ', esc(as.character(utils::packageVersion("convergEU"))), '</span>
-<span class="pill">Framework: Eurofound (2018)</span>
+<a class="pill" href="https://www.eurofound.europa.eu/en/publications/all/upward-convergence-eu-concepts-measurements-and-indicators" target="_blank" rel="noopener">Framework: Eurofound (2018)</a>
 <span class="pill">Author: ', esc(params$auth), '</span>
 <span class="pill">Generated date: ', esc(fmt_date(params$dataNow)), '</span>
 ', logo_html, '
@@ -853,28 +890,35 @@ emit('
 ```
 
 ```{r scorecard}
-avg_cls  <- if (labelAveDelta == "upward change") "conv" else if (labelAveDelta == "downward change") "div" else "mixed"
+avg_cls  <- if (labelAveDelta == "Upward change") "conv" else if (labelAveDelta == "Downward change") "div" else "mixed"
 beta_cell <- if (beta_ok) paste0(
   '<div class="score-cell"><div class="score-label">Beta convergence</div>',
-  '<div class="score-value">', sgn(beta1, 3), '</div>',
-  '<div class="score-sub">p = ', fmt(beta_p, 3), ' ', beta_stars, '</div>',
+  '<div class="score-value">', sgn(beta1, 2), '</div>',
+  '<div class="score-sub">', p_txt(beta_p), ' ', beta_stars, '</div>',
   '<div class="score-badge badge-', cls_of(label_beta), '">', label_beta,
   if (!beta_sig) " (n.s.)" else "", '</div></div>') else paste0(
   '<div class="score-cell"><div class="score-label">Upward convergence (SD)</div>',
   '<div class="score-value" style="font-size:16px">', esc(label_codi_sd), '</div>',
   '<div class="score-sub">mean + dispersion</div></div>')
+wsub <- function(v) if (has_wavg && !is.na(v)) paste0('<div class="score-sub">weighted: ', fmt(v), '</div>') else ""
+res_line <- function(what, lab) paste0(
+  '<div class="score-res"><span>', what, '</span><span class="score-badge badge-', cls_of(lab), '">',
+  lab, '</span></div>')
+res_tile <- paste0(
+  '<div class="score-cell"><div class="score-label">Convergence results</div>',
+  if (beta_ok) res_line("Beta", paste0(tools::toTitleCase(label_beta), if (!beta_sig) " (n.s.)" else "")) else "",
+  if (semaforo$sigma) res_line("Sigma (SD)", tools::toTitleCase(label_sigmaSD)) else "",
+  if (semaforo$sigma) res_line("Sigma (CV)", tools::toTitleCase(label_sigmaCV)) else "",
+  if (semaforo$delta) res_line("Delta", tools::toTitleCase(label_delta)) else "",
+  '</div>')
 emit('
 <div class="scorecard">
 <div class="score-cell"><div class="score-label">', esc(aggregation), ' average ', ptime_0, '</div>
-<div class="score-value">', fmt(avg[1]), '</div><div class="score-sub">unweighted mean</div></div>
+<div class="score-value">', fmt(avg[1]), '</div><div class="score-sub">unweighted mean</div>', wsub(wavg0), '</div>
 <div class="score-cell"><div class="score-label">', esc(aggregation), ' average ', ptime_t, '</div>
-<div class="score-value">', fmt(avg[nYrs]), '</div><div class="score-sub">delta ', sgn(diffeAve), '</div>
+<div class="score-value">', fmt(avg[nYrs]), '</div><div class="score-sub">Δ ', sgn(diffeAve), '</div>', wsub(wavgT), '
 <div class="score-badge badge-', avg_cls, '">', labelAveDelta, '</div></div>',
-beta_cell, '
-<div class="score-cell"><div class="score-label">Overall assessment</div>
-<div class="score-value" style="font-size:18px">', overall, '</div>
-<div class="score-sub">', overall_sub, '</div>
-<div class="score-badge badge-', cls_of(label_codi_sd), '">', esc(tolower(label_codi_sd)), '</div></div>
+beta_cell,res_tile,'
 </div>')
 ```
 
@@ -884,7 +928,7 @@ sec <- sec + 1
 emit(section_open(sec, "Country trajectories over time", paste0(
   "The left panel shows each country's trajectory for ", ind_lbl, " over ", ptime_0, "–", ptime_t,
   ", coloured by its quintile cluster in ", ptime_0, " (cluster 5 = best performers) and labelled at the end point. ",
-  "Hover to identify a line; click a legend entry to hide a cluster. The right panel compares ", ptime_0, " with ", ptime_t,
+  "To better identify a Member State or a cluster, you may hover to identify the yearly values for a Member State, or click a legend to hide that cluster. The right panel compares ", ptime_0, " with ", ptime_t,
   " for every country, sorted by the ", ptime_t, " value.")), '
 <div class="chart-pair">
 <div class="chart-card"><div class="chart-card-title">Country trajectories ', ptime_0, '–', ptime_t, '</div>
@@ -898,15 +942,21 @@ emit(section_open(sec, "Country trajectories over time", paste0(
 ```{r sec-average}
 sec <- sec + 1
 emit(section_open(sec, paste(aggregation, "unweighted average"), paste0(
-  "Unweighted average (solid line) and median (dashed) across the ", length(sele_ms), " ", unit_word,
+  "The charts displays the unweighted average (solid line) and median (dashed) across the ", length(sele_ms), " ", unit_word,
   ", with the shaded band showing mean \u00b1 1 standard deviation. The green and red lines follow the best and worst ",
   "performer in each year, labelled where the country changes. For a ", policy_target, " indicator, ",
-  if (better_if_up) "an upward" else "a downward", " movement is an improvement. Hover for the values of every year.")), '
+  if (better_if_up) "an upward" else "a downward", " movement is an improvement. ",
+  if (has_wavg) paste0("The gold dotted line is the ", wavg_label, " as supplied in the data (EU27_2020): context only, ",
+                       "it is not used in any convergence measure. ") else "",
+  "Hover for the values of every year.")), '
 <div class="chart-wrap" style="margin-top:1.5rem;height:300px"><canvas id="avgChart"></canvas></div>
 <div class="result-row">',
 result_item(paste0("Average ", ptime_0), fmt(avg[1]), avg_cls),
 result_item(paste0("Average ", ptime_t), fmt(avg[nYrs]), avg_cls),
-result_item("delta change", sgn(diffeAve), avg_cls),
+result_item("Δ change", sgn(diffeAve), avg_cls),
+if (has_wavg && !is.na(wavg0)) result_item(paste0("Weighted ", ptime_0), fmt(wavg0), "mixed") else "",
+if (has_wavg && !is.na(wavgT)) result_item(paste0("Weighted ", ptime_t), fmt(wavgT), "mixed") else "",
+if (has_wavg && !is.na(wavg0) && !is.na(wavgT)) result_item("Weighted \u0394", sgn(wavgT - wavg0), "mixed") else "",
 result_item("Direction", cap1(labelAveDelta), avg_cls, TRUE),
 result_item("Upward/downward (SD)", esc(label_codi_sd), cls_of(label_codi_sd), TRUE),
 result_item("Upward/downward (CV)", esc(label_codi_cv), cls_of(label_codi_cv), TRUE),
@@ -917,16 +967,16 @@ result_item("Upward/downward (CV)", esc(label_codi_cv), cls_of(label_codi_cv), T
 sec <- sec + 1
 if (beta_ok) {
   emit(section_open(sec, "Beta convergence", paste0(
-    "Beta convergence asks whether countries with lower initial values grow faster (catching-up). Each point is a country: ",
+    "Beta convergence asks whether countries with lower initial values grow faster (catching-up).The average annual log-growth rate captures proportional (or relative) changes in income over time, rather than absolute level changes. Each point is a country: ",
     "average annual log-growth ", ptime_0, "–", ptime_t, " against the log of the ", ptime_0,
     " value; the gold line is the fitted regression. A negative slope indicates convergence.")), '
 <div class="chart-wrap" style="margin-top:1.5rem;height:320px"><canvas id="betaChart"></canvas></div>
 <div class="result-row">',
-  result_item("Beta coefficient", sgn(beta1, 4), cls_of(label_beta)),
-  result_item("p-value", paste(fmt(beta_p, 3), beta_stars), if (beta_sig) cls_of(label_beta) else "mixed"),
+  result_item("β coefficient", sgn(beta1, 4), cls_of(label_beta)),
+  result_item("p-value", paste(fmt_p(beta_p), beta_stars), if (beta_sig) cls_of(label_beta) else "mixed"),
   result_item("Adj. R²", fmt(betaRes$res$adj.r.squared, 3), "mixed"),
   result_item(paste0("Result (", ptime_t, " vs ", ptime_0, ")"), cap1(label_beta), cls_of(label_beta), TRUE),
-  '</div><p class="note">Significance: *** p&lt;0.01, ** p&lt;0.05, * p&lt;0.1. Following the package convention, the sign of Beta determines the label; significance is reported alongside.</p>',
+  '</div><p class="note">Significance: *** p&lt;0.01, ** p&lt;0.05, * p&lt;0.1. Following the package convention, the sign of β determines the label; significance is reported alongside.</p>',
   narrative(narr_beta), '</div>')
 } else {
   emit(section_open(sec, "Beta convergence", esc(beta_msg)), '</div>')
@@ -937,7 +987,7 @@ if (beta_ok) {
 sec <- sec + 1
 emit(section_open(sec, "Sigma convergence", paste0(
   "Sigma convergence tracks dispersion across countries. The standard deviation measures absolute dispersion; ",
-  "the coefficient of variation divides it by the mean, making it comparable across indicators. A decrease over the period means convergence.")), '
+  "the coefficient of variation divides it by the mean, making it comparable across indicators. A decrease over the period means convergence. Check the appendix for the formulas.")), '
 <div class="chart-pair">
 <div class="chart-card"><div class="chart-card-title">Standard deviation</div><div class="chart-wrap" style="height:210px"><canvas id="sigmaSDChart"></canvas></div></div>
 <div class="chart-card"><div class="chart-card-title">Coefficient of variation (%)</div><div class="chart-wrap" style="height:210px"><canvas id="sigmaCVChart"></canvas></div></div>
@@ -984,37 +1034,53 @@ result_item("Kendall index (KI)", fmt(KI, 3), "mixed"),
 result_item("Reading", cap1(gamma_band), "mixed", TRUE),
 result_item("Reference year", ptime_0, "mixed"),
 result_item("End year", ptime_t, "mixed"),
-'</div><p class="note">Mobility bands (KI >= 0.9 low, 0.7–0.9 moderate, &lt; 0.7 high) are descriptive and not part of the convergEU package.</p>',
+'</div><p class="note">Mobility bands (KI ≥ 0.9 low, 0.7–0.9 moderate, &lt; 0.7 high) are descriptive and not part of the convergEU package.</p>',
 narrative(narr_gamma), '</div>')
 ```
 
 ```{r sec-ms}
 sec <- sec + 1
+gap_note <- paste0(
+  '<p class="intro" style="margin:.25rem 0 .75rem">',
+  'Each row is a ', unit_one, '. The dot shows its distance from the ', esc(aggregation),
+  ' unweighted average in ', ptime_0, ' and the arrow head its distance in ', ptime_t,
+  ', in the units of the indicator. The vertical line at 0 is the average itself. ',
+  'Distances are oriented so that the right side always means better than the average: for this ',
+  policy_target, ' indicator, ', if (better_if_up) 'a value above' else 'a value below',
+  ' the average is shown on the right. ',
+  'An arrow pointing towards the 0 line means the gap to the average narrowed (convergence); ',
+  'an arrow pointing away from it means the gap widened (divergence); an arrow crossing the line means the ',
+  unit_one, ' moved from below to above the average, or the other way round. ',
+  'The colour shows whether the value of the ', unit_one, ' itself improved (green) or worsened (red) between ',
+  ptime_0, ' and ', ptime_t, '. Reading position and colour together: a green arrow moving right from the ',
+  'left side is a ', unit_one, ' catching up; a red arrow moving left from the right side is a ', unit_one,
+  ' above the average falling back towards it. Only the first and last year are compared, not the path in between.',
+  '</p>')
 emit(section_open(sec, dyn_title, paste0(
   "Aggregate measures can hide very different stories. The patterns below are the 59 convergEU patterns (",
   "<code>ms_pattern_59()</code>): C = converging to the ", esc(aggregation), " average, D = diverging, S = same gap. ",
-  "Arrows show the direction of the ", unit_one, " (first, black) and of the average (second, blue). ",
+  "Arrows show the direction of the EU average (first, blue) and of the ", unit_one, " (second, black). ",
   "Green and red cells mark upward convergence and downward divergence for this <strong>", policy_target,
-  "</strong> indicator. Hover any cell for the values behind it.")),
-  '<div class="sub-label">Patterns by year', if (!big_n) paste0(" \ &nbsp; rows sorted by the ", ptime_0, "\u2013", ptime_t, " pattern") else
-    paste0(" \ &nbsp; number of ", unit_many, " in each group"), '</div>', pm_html, '
+  "</strong> indicator. Hover any cell for the values behind it.See appendix to visualise the patterns.")),
+  '<div class="sub-label">Patterns by year', if (!big_n) paste0(" \u00b7 rows sorted by the ", ptime_0, "\u2013", ptime_t, " pattern") else
+    paste0(" \u00b7 number of ", unit_many, " in each group"), '</div>', pm_html, '
 <div class="legend-row">
 <div class="legend-item"><div class="legend-swatch" style="background:#2d6a4f"></div>Upward convergence (dark)</div>
 <div class="legend-item"><div class="legend-swatch" style="background:#a7d7b8"></div>Upward convergence (light)</div>
 <div class="legend-item"><div class="legend-swatch" style="background:#f2a7a7"></div>Downward divergence (light)</div>
 <div class="legend-item"><div class="legend-swatch" style="background:#9b2226"></div>Downward divergence (dark)</div>
-<div class="legend-item"><b style="color:#1a1916">\u2191</b><b style="color:#2a6fdb">\u2191</b>&nbsp;', unit_one, ' / average rising; \u2193 falling; \u2192 flat</div>
+<div class="legend-item"><b style="color:#2a6fdb">\u2191</b><b style="color:#1a1916">\u2191</b>&nbsp;average / ', unit_one, ' rising; \u2193 falling; \u2192 flat</div>
 </div>
 <p class="note">Pattern pictures for all 59 codes are in the methodological appendix.</p>
 <div class="sub-label">Direction and convergence, ', ptime_0, '\u2013', ptime_t, ' (own change interpreted for a ', policy_target, ' indicator)</div>',
   dg_html, '
 <div class="sub-label">Gap to the ', esc(aggregation), ' average, ', ptime_0, ' \u2192 ', ptime_t,
-  ' (positive = better than the average)</div>
+  ' (positive = better than the average)</div>', gap_note, '
 <div class="chart-wrap" style="height:', 18 * nrow(ga) + 80, 'px"><canvas id="gapChart"></canvas></div>
 <div class="legend-row">
 <div class="legend-item"><div class="legend-swatch" style="background:#2d6a4f"></div>', unit_one, ' improved</div>
 <div class="legend-item"><div class="legend-swatch" style="background:#9b2226"></div>', unit_one, ' worsened</div>
-<div class="legend-item">\ &nbsp; start (', ptime_0, ') \u2192 arrow head (', ptime_t, '); arrows pointing towards 0 = closing the gap</div>
+<div class="legend-item">\u25cf start (', ptime_0, ') \u2192 arrow head (', ptime_t, '); arrows pointing towards 0 = closing the gap</div>
 </div>', if (nzchar(ga_note)) paste0('<p class="note">', ga_note, '</p>') else "",
   narrative(narr_ms), '</div>')
 ```
@@ -1025,7 +1091,7 @@ map_ok  <- FALSE
 map_msg <- NULL
 map_bbox <- c(xmin = 2550000, xmax = 6600000, ymin = 1380000, ymax = 5350000)  # EPSG:3035
 small_area_km2 <- 3000          # units smaller than this also get a dot so they stay visible
-change_levels <- c("-2 or more", "-1", "No change", "+1", "+2 or more")
+change_levels <- c("−2 or more", "−1", "No change", "+1", "+2 or more")
 change_cols   <- c("#e66101", "#fdb863", "#f2efe6", "#92c5de", "#3584ac")
 cluster_cols  <- c("#9b2226", "#e07a5f", "#c8a951", "#81b29a", "#2d6a4f")
 
@@ -1113,7 +1179,7 @@ map_png_name <- function(what) gsub("[^A-Za-z0-9_.-]", "_",
   paste(indicaT, aggregation, paste0(ptime_0, "-", ptime_t), what, sep = "_"))
 render_map <- function(p, name = "map") {
   if (has_giraffe) {
-    ggiraph::girafe(ggobj = p, width_svg = 5, height_svg = 5 * map_asp, options = list(
+    w <- ggiraph::girafe(ggobj = p, width_svg = 5, height_svg = 5 * map_asp, options = list(
       ggiraph::opts_hover(css = "stroke:#1a1916;stroke-width:1.4px;"),
       ggiraph::opts_hover_inv(css = "opacity:0.6;"),
       ggiraph::opts_tooltip(css = paste0("background:#1a1916;color:#fff;padding:5px 9px;border-radius:4px;",
@@ -1122,6 +1188,10 @@ render_map <- function(p, name = "map") {
       ggiraph::opts_selection(type = "none"),
       ggiraph::opts_toolbar(saveaspng = TRUE, pngname = map_png_name(name)),
       ggiraph::opts_sizing(rescale = TRUE, width = 1)))
+    # ggiraph attaches web fonts (several MB once embedded); the maps contain no text, so drop them
+    w$dependencies <- Filter(function(d) !grepl("font|liberation", d$name, ignore.case = TRUE),
+                             w$dependencies)
+    w
   } else {
     tmp <- tempfile(fileext = ".png")
     ggplot2::ggsave(tmp, p, width = 5, height = 5 * map_asp, dpi = 220, bg = "#faf9f6")
@@ -1197,10 +1267,10 @@ row_html <- function(name, desc, stat, change, result) {
 rows <- c(
   row_html("Mean", "Unweighted average", paste(fmt(avg[1]), "→", fmt(avg[nYrs])), sgn(diffeAve),
            if (labelAveDelta == "unchanged") "unchanged" else labelAveDelta),
-  row_html("Upward convergence (SD)", "Mean + absolute dispersion", "", "", tolower(label_codi_sd)),
-  row_html("Upward convergence (CV)", "Mean + relative dispersion", "", "", tolower(label_codi_cv)),
-  if (beta_ok) row_html("Beta convergence", "Catching-up dynamics", paste0("Beta = ", sgn(beta1, 4)),
-                        paste0("p = ", fmt(beta_p, 3), " ", beta_stars),
+ # row_html("Upward convergence (SD)", "Mean + absolute dispersion", "", "", tolower(label_codi_sd)),
+ # row_html("Upward convergence (CV)", "Mean + relative dispersion", "", "", tolower(label_codi_cv)),
+  if (beta_ok) row_html("Beta convergence", "Catching-up dynamics", paste0("β = ", sgn(beta1, 4)),
+                        paste0(p_txt(beta_p), " ", beta_stars),
                         paste0(label_beta, if (!beta_sig) " (n.s.)" else "")),
   if (semaforo$sigma) row_html("Sigma — standard deviation", "Absolute dispersion",
                                paste(fmt(sd0, 3), "→", fmt(sdT, 3)), sgn(sdT - sd0, 3), label_sigmaSD),
@@ -1219,9 +1289,9 @@ emit(section_open(sec, "Convergence summary", paste0("All measures for ", ptime_
 patt_imgs <- vapply(c("gg_patt_conv_annotated.png", "gg_patt_div_annotated.png", "gg_patt_same_annotated.png"),
                     find_asset, "")
 patt_legend_html <- paste0('<div class="method-block patt-legend"><h4>The 59 convergence patterns</h4>',
-  '<p>Each code compares the change of a ', unit_one, ' (black) with the change of the average (blue) between two years. ',
+  '<p>Each code compares the change of a ', unit_one, ' (black) with the change of the average (blue) between two years; in the notation the first arrow refers to the EU average and the second to the ', unit_one, '. ',
   'C1\u2013C20: the absolute gap narrows; D1\u2013D20: it widens; S1\u2013S19: it stays the same. ',
-  'Which patterns count as upward convergence or downward divergence depends on whether the indicator is highBest or lowBest.</p>',
+  'Which patterns count as upward convergence or downward divergence depends on whether the indicator direction is maximisation or minimisation.</p>',
   paste0(vapply(patt_imgs[!is.na(patt_imgs)], function(f) paste0('<img alt="pattern legend" src="', knitr::image_uri(f), '">'), ""),
          collapse = ""), '</div>')
 emit('
@@ -1233,14 +1303,15 @@ emit('
 <p>The period is classified by combining the direction of the unweighted mean (improving or worsening, given the indicator type) with the change in dispersion (falling = convergence). <em>Strict</em> means every country moved in the direction of the mean; <em>weak</em> means only the mean did.</p></div>
 <div class="method-block"><h4>Beta convergence</h4>
 <p>Cross-sectional regression of average annual log-growth on the log initial value. A negative coefficient indicates catching-up.</p>
-<div class="formula-box">τ<sup>-1</sup> [ln(y<sub>m,t+τ</sub>) - ln(y<sub>m,t</sub>)] = β<sub>0</sub> + β<sub>1</sub> ln(y<sub>m,t</sub>) + ε<sub>m,t</sub></div>
+<div class="formula-box">τ<sup>−1</sup> [ln(y<sub>m,t+τ</sub>) − ln(y<sub>m,t</sub>)] = β<sub>0</sub> + β<sub>1</sub> ln(y<sub>m,t</sub>) + ε<sub>m,t</sub></div>
 <p>where <em>m</em> is the Member State, <em>t</em> the reference year and τ the length of the window.</p></div>
 <div class="method-block"><h4>Sigma convergence</h4>
-<p>Population standard deviation (absolute dispersion) and coefficient of variation (relative dispersion) across Member States.</p>
-<div class="formula-box">s<sub>t</sub> = √[ n<sup>-1</sup> Σ<sub>m</sub> (y<sub>m,t</sub> - ȳ<sub>t</sub>)² ] &emsp;&emsp; CV<sub>t</sub> = 100 · s<sub>t</sub> / ȳ<sub>t</sub></div></div>
-<div class="method-block"><h4>Delta convergence</h4>
-<p>Sum of distances from the best performer in each year.</p>
-<div class="formula-box">Δ<sub>t</sub> = Σ<sub>m</sub> | y<sub>t</sub><sup>(best)</sup> - y<sub>m,t</sub> |</div></div>
+<p>The key concept in sigma convergence is variability with respect to the mean. Let Y<sub>m,i,t</sub> be the value of indicator <em>i</em> for Member State <em>m</em> at time <em>t</em>, and Ȳ<sub>A,i,t</sub> the average over aggregation <em>A</em>. The average is</p>
+<div class="formula-box">Ȳ<sub>A,i,t</sub> = n(A)<sup>−1</sup> Σ<sub>m∈A</sub> Y<sub>m,i,t</sub></div>
+<p>where n(A) is the number of Member States within aggregation <em>A</em>. Dispersion is measured by the population standard deviation (absolute dispersion)</p>
+<div class="formula-box">s<sub>A,i,t</sub> = √[ n(A)<sup>−1</sup> Σ<sub>m∈A</sub> (Y<sub>m,i,t</sub> − Ȳ<sub>A,i,t</sub>)² ]</div>
+<p>and by the coefficient of variation (relative dispersion).</p>
+<div class="formula-box">CV(A, i, t) = 100 · s<sub>A,i,t</sub> / Ȳ<sub>A,i,t</sub></div></div>
 <div class="method-block"><h4>Gamma convergence</h4>
 <p>Kendall index of rank concordance over all years of the window, from 0 (complete reordering) to 1 (identical rankings). It describes mobility, not direction.</p></div>
 <div class="method-block"><h4>Quintiles and Member State patterns</h4>
@@ -1258,6 +1329,7 @@ emit('
 ```
 
 ```{r charts-js}
+#The data in the dwomloadable .csv contains the time window and countries used in the fiche, not the whole input file. Any exact zeros appear as the tiny substitute #value the fiche uses for its calculations.
 emit('<script>
 const FICHE = ', fiche_json, ';
 (function(){
@@ -1271,7 +1343,7 @@ const addDownload = (canvas) => {
   const wrap = canvas.parentElement; if (!wrap || wrap.dataset.dl) return;
   wrap.dataset.dl = "1";
   const b = document.createElement("button"); b.className = "dl-btn"; b.type = "button";
-  b.textContent = "Download"; b.title = "Download this chart as a PNG image";
+  b.textContent = "Download image"; b.title = "Download this chart as a PNG image";
   b.onclick = () => {
     const ch = Chart.getChart(canvas); if (!ch) return;
     const out = document.createElement("canvas"); out.width = canvas.width; out.height = canvas.height;
@@ -1356,6 +1428,8 @@ if (el("avgChart")) {
     {label:"Best performer", data:xy(S.best), borderColor:"#2d6a4f", backgroundColor:"#2d6a4f", borderWidth:1.3, pointRadius:2.5},
     {label:"Worst performer", data:xy(S.worst), borderColor:"#9b2226", backgroundColor:"#9b2226", borderWidth:1.3, pointRadius:2.5},
     {label:"Median", data:xy(S.median), borderColor:euBlue, borderDash:[5,4], borderWidth:1.4, pointRadius:0, tension:0.25},
+    ...(FICHE.wavg ? [{label:FICHE.wavgLabel, data:xy(FICHE.wavg), borderColor:"#c8a951", backgroundColor:"#c8a951",
+        borderDash:[2,3], borderWidth:2, pointRadius:2.5, spanGaps:false}] : []),
     {label:"Mean", data:xy(FICHE.avg), borderColor:euBlue, backgroundColor:euBlue, borderWidth:2.2, pointRadius:3, tension:0.25}
   ]}, options:opts, plugins:[{id:"bestWorstLabels", afterDatasetsDraw(ch){
     const ctx = ch.ctx; ctx.save(); ctx.font = "600 9px system-ui, -apple-system, Segoe UI, Arial, sans-serif"; ctx.textAlign = "center";
@@ -1378,11 +1452,11 @@ if (el("boxChart")) {
   opts.scales.y.grace = "4%";
   opts.interaction = {mode:"nearest", intersect:false};
   opts.plugins.tooltip = {callbacks:{
-    title:it=>{ const p = P[it[0].dataIndex]; return p.code+" \\ &nbsp; "+years[p.i]; },
+    title:it=>{ const p = P[it[0].dataIndex]; return p.code+" \\u00b7 "+years[p.i]; },
     label:it=>"Value: "+fmt(it.parsed.y),
     footer:it=>{ const i = P[it[0].dataIndex].i; return [
-      "Median "+fmt(S.median[i])+" \\ &nbsp; Q1\\u2013Q3 "+fmt(S.q1[i])+"\\u2013"+fmt(S.q3[i]),
-      "Whiskers "+fmt(S.wlo[i])+"\\u2013"+fmt(S.whi[i])+" \\ &nbsp; mean "+fmt(FICHE.avg[i])]; }}};
+      "Median "+fmt(S.median[i])+" \\u00b7 Q1\\u2013Q3 "+fmt(S.q1[i])+"\\u2013"+fmt(S.q3[i]),
+      "Whiskers "+fmt(S.wlo[i])+"\\u2013"+fmt(S.whi[i])+" \\u00b7 mean "+fmt(FICHE.avg[i])]; }}};
   new Chart(el("boxChart"), {type:"scatter", data:{datasets:[{data:P.map(p=>({x:p.x, y:p.y})),
       backgroundColor:P.map(p=>clusterColors[p.cl-1]+(isOut(p) ? "ee" : "88")),
       borderColor:P.map(p=>isOut(p) ? "#1a1916" : "transparent"), borderWidth:P.map(p=>isOut(p) ? 0.8 : 0),
@@ -1418,7 +1492,7 @@ if (el("betaChart") && FICHE.beta) {
   new Chart(el("betaChart"), {type:"scatter", data:{datasets:[
       {label:"Countries", data:P.map(p=>({x:p.x, y:p.y})), pointRadius:5.5,
        backgroundColor:P.map(p=>clusterColors[p.cl-1]+"cc"), borderColor:P.map(p=>clusterColors[p.cl-1]), borderWidth:1},
-      {label:"Beta regression", data:line, type:"line", borderColor:"#c8a951", borderWidth:1.8, pointRadius:0}]},
+      {label:"β regression", data:line, type:"line", borderColor:"#c8a951", borderWidth:1.8, pointRadius:0}]},
     options:{responsive:true, maintainAspectRatio:false, animation:false,
       plugins:{legend:{display:false}, tooltip:{filter:it=>it.datasetIndex===0,
         callbacks:{label:it=>{const p=P[it.dataIndex]; return p.code+": ln(y0)="+fmt(p.x,3)+", growth="+fmt(p.y,4);}}}},
@@ -1455,8 +1529,8 @@ if (el("gapChart") && FICHE.gaparrow) {
       plugins:{legend:{display:false}, tooltip:{callbacks:{
         title:it=>G.name[it[0].dataIndex]+" ("+G.code[it[0].dataIndex]+")",
         label:it=>{const i=it.dataIndex; return ["Gap "+G.t0+": "+fmt(G.g0[i])+"  \\u2192  "+G.tT+": "+fmt(G.gT[i]),
-          "Own change: "+G.dir[i]+" \\ &nbsp; pattern "+G.lab[i]];}}}},
-      scales:{x:{min:-lim, max:lim, title:{display:true, text:"\\u2190 worse than the average \\ &nbsp; gap (indicator units) \\ &nbsp; better than the average \\u2192"},
+          "Own change: "+G.dir[i]+" \\u00b7 pattern "+G.lab[i]];}}}},
+      scales:{x:{min:-lim, max:lim, title:{display:true, text:"\\u2190 worse than the average \\u00b7 gap (indicator units) \\u00b7 better than the average \\u2192"},
                  grid:{color:ctx=>ctx.tick && ctx.tick.value===0 ? "#4a4843" : grid, lineWidth:ctx=>ctx.tick && ctx.tick.value===0 ? 1.2 : 1}},
               y:{ticks:{autoSkip:false, font:{size:10}}, grid:{display:false}}}},
     plugins:[{id:"gapArrows", afterDatasetsDraw(ch){
@@ -1474,6 +1548,29 @@ if (el("gapChart") && FICHE.gaparrow) {
       ctx.restore(); }}]});
 }
 document.querySelectorAll("canvas").forEach(addDownload);
+/* data download for the trajectories chart: uses the data already in the page */
+(function(){
+  const cv = el("trajectoryChart"); if (!cv) return;
+  const row = cv.parentElement.nextElementSibling;
+  if (!row || !row.classList.contains("dl-row")) return;
+  const Q = String.fromCharCode(34), NL = String.fromCharCode(13, 10);
+  const cell = v => (v === null || v === undefined || (typeof v === "number" && !isFinite(v))) ? "" :
+    (typeof v === "number" ? String(v) : Q + String(v).split(Q).join(Q + Q) + Q);
+  const b = document.createElement("button"); b.className = "dl-btn"; b.type = "button";
+  b.textContent = "Download data"; b.title = "Download the data of this chart as a CSV file (opens in Excel)";
+  b.onclick = () => {
+    const head = ["time"].concat(C.map(c => c.code), ["Unweighted average"], FICHE.wavg ? [FICHE.wavgLabel] : []);
+    const lines = [head.map(cell).join(",")];
+    years.forEach((yr, i) => lines.push([yr].concat(C.map(c => c.series[i]), [FICHE.avg[i]],
+      FICHE.wavg ? [FICHE.wavg[i]] : []).map(cell).join(",")));
+    const blob = new Blob([String.fromCharCode(0xFEFF) + lines.join(NL) + NL], {type: "text/csv;charset=utf-8"});
+    const a = document.createElement("a");
+    a.download = (FICHE.indicator + "_" + FICHE.aggregation + "_" + FICHE.t0 + "-" + FICHE.tT + "_data.csv").replace(/[^A-Za-z0-9_.-]/g, "_");
+    a.href = URL.createObjectURL(blob); document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  row.insertBefore(b, row.firstChild); row.style.gap = "6px";
+})();
 })();
 </script>')
 ```
@@ -1573,17 +1670,17 @@ if (out_dir_ok) {
   p_patterns <- ggplot2::ggplot(pm_long, ggplot2::aes(x = .data$col, y = .data$unit)) +
     ggplot2::geom_tile(ggplot2::aes(fill = .data$hl), colour = "white", linewidth = 0.6) +
     ggplot2::geom_text(ggplot2::aes(label = .data$lab, colour = .data$c_lab), size = 2.5, fontface = "bold", nudge_x = -0.13) +
-    ggplot2::geom_text(ggplot2::aes(label = .data$ms, colour = .data$c_ms), size = 2.6, fontface = "bold", nudge_x = 0.2) +
-    ggplot2::geom_text(ggplot2::aes(label = .data$eu, colour = .data$c_eu), size = 2.6, fontface = "bold", nudge_x = 0.35) +
+    ggplot2::geom_text(ggplot2::aes(label = .data$eu, colour = .data$c_eu), size = 2.6, fontface = "bold", nudge_x = 0.2) +
+    ggplot2::geom_text(ggplot2::aes(label = .data$ms, colour = .data$c_ms), size = 2.6, fontface = "bold", nudge_x = 0.35) +
     ggplot2::geom_vline(xintercept = length(pair_x) + 0.5, linewidth = 0.9, colour = "#4a4843") +
     ggplot2::scale_fill_manual(values = hl_fill, breaks = names(hl_names), labels = hl_names, drop = FALSE, name = NULL) +
     ggplot2::scale_colour_manual(values = c(w = "#ffffff", C = "#2d6a4f", D = "#9b2226", S = "#7a7772", nc = "#7a7772",
                                             ms = "#1a1916", eu = "#2a6fdb"), guide = "none") +
     ggplot2::scale_x_discrete(position = "top") +
     ggplot2::labs(x = NULL, y = NULL, title = paste0(dyn_title, ": convergence patterns"),
-                  subtitle = paste0(indicaT, " \ &nbsp; ", aggregation, " \ &nbsp; ", cap1(policy_target)),
+                  subtitle = paste0(indicaT, " \u00b7 ", aggregation, " \u00b7 ", cap1(policy_target)),
                   caption = paste0("convergEU 59 patterns: C = converging to the average, D = diverging, S = same gap. ",
-                                   "Black arrow: ", unit_one, "; blue arrow: ", aggregation, " average.")) +
+                                   "First (blue) arrow: ", aggregation, " EU average; second (black) arrow: ", unit_one, ".")) +
     dyn_theme + ggplot2::theme(legend.position = "bottom", axis.text.x = ggplot2::element_text(size = 7, lineheight = 0.9),
                                axis.text.y = ggplot2::element_text(face = "bold"))
 
@@ -1625,7 +1722,7 @@ if (out_dir_ok) {
     ggplot2::scale_x_discrete(position = "top") +
     ggplot2::labs(x = paste("Quintile cluster in", ptime_t), y = paste("Quintile cluster in", ptime_0),
                   title = paste0("Quintile transitions, ", ptime_0, "\u2013", ptime_t),
-                  subtitle = paste0(indicaT, " \ &nbsp; ", aggregation, " \ &nbsp; Q5 = best performers")) +
+                  subtitle = paste0(indicaT, " \u00b7 ", aggregation, " \u00b7 Q5 = best performers")) +
     dyn_theme + ggplot2::theme(legend.position = "bottom", axis.text = ggplot2::element_text(face = "bold"))
 
   # (4) summary over time: mean, median, +-1 SD, best and worst performers
@@ -1638,6 +1735,9 @@ if (out_dir_ok) {
     ggplot2::geom_line(ggplot2::aes(y = .data$worst, colour = "Worst performer"), linewidth = 0.5) +
     ggplot2::geom_point(ggplot2::aes(y = .data$worst, colour = "Worst performer"), size = 1.1) +
     ggplot2::geom_line(ggplot2::aes(y = .data$median, colour = "Median"), linetype = "22", linewidth = 0.6) +
+    (if (has_wavg) ggplot2::geom_line(data = yr_stats[!is.na(yr_stats$weighted_average), ],
+                                      ggplot2::aes(y = .data$weighted_average, colour = wavg_label),
+                                      linetype = "13", linewidth = 0.8) else NULL) +
     ggplot2::geom_line(ggplot2::aes(y = .data$mean, colour = "Mean"), linewidth = 0.9) +
     ggplot2::geom_point(ggplot2::aes(y = .data$mean, colour = "Mean"), size = 1.5) +
     ggplot2::geom_text(data = ys_b, ggplot2::aes(y = .data$best, label = .data$best_code), colour = "#2d6a4f",
@@ -1645,13 +1745,14 @@ if (out_dir_ok) {
     ggplot2::geom_text(data = ys_w, ggplot2::aes(y = .data$worst, label = .data$worst_code), colour = "#9b2226",
                        size = 2.3, fontface = "bold", vjust = if (better_if_up) 1.9 else -0.9) +
     ggplot2::scale_colour_manual(values = c("Best performer" = "#2d6a4f", "Worst performer" = "#9b2226",
-                                            Median = "#5b7bb0", Mean = "#1B3F72"),
-                                 breaks = c("Mean", "Median", "Best performer", "Worst performer"), name = NULL) +
+                                            Median = "#5b7bb0", Mean = "#1B3F72", stats::setNames("#c8a951", wavg_label)),
+                                 breaks = c("Mean", "Median", if (has_wavg) wavg_label, "Best performer", "Worst performer"),
+                                 name = NULL) +
     ggplot2::scale_fill_manual(values = c("Mean \u00b1 1 SD" = "#dbe3ef"), name = NULL) +
     ggplot2::scale_x_continuous(breaks = years, expand = ggplot2::expansion(add = 0.4)) +
     ggplot2::scale_y_continuous(expand = ggplot2::expansion(mult = 0.1)) +
     ggplot2::labs(x = NULL, y = indicaT, title = paste0(aggregation, " unweighted average, ", ptime_0, "\u2013", ptime_t),
-                  subtitle = paste0(indicaT, " \ &nbsp; ", cap1(policy_target)),
+                  subtitle = paste0(indicaT, " \u00b7 ", cap1(policy_target)),
                   caption = "Best and worst performers are labelled where the country changes.") +
     dyn_theme + ggplot2::theme(legend.position = "bottom",
                                panel.grid.major.y = ggplot2::element_line(colour = "#ebe8e1", linewidth = 0.3),
@@ -1674,7 +1775,7 @@ if (out_dir_ok) {
     ggplot2::scale_colour_manual(values = c("#9b2226", "#e07a5f", "#c8a951", "#81b29a", "#2d6a4f"),
                                  labels = cl_names, drop = FALSE, name = paste("Cluster in", ptime_0)) +
     ggplot2::labs(x = NULL, y = indicaT, title = paste0("Distribution of ", unit_word, " by year"),
-                  subtitle = paste0(indicaT, " \ &nbsp; ", aggregation),
+                  subtitle = paste0(indicaT, " \u00b7 ", aggregation),
                   caption = "Box: Q1\u2013Q3 with median; diamond: mean; whiskers: 1.5 \u00d7 IQR; labelled: outside the whiskers.") +
     dyn_theme + ggplot2::theme(legend.position = "bottom",
                                panel.grid.major.y = ggplot2::element_line(colour = "#ebe8e1", linewidth = 0.3),
@@ -1710,12 +1811,12 @@ if (out_dir_ok) {
     sh <- "patterns_coloured"
     openxlsx::addWorksheet(wb, sh, gridLines = FALSE)
     n_r <- length(row_order); n_c <- length(pair_x) + 1
-    txt <- matrix(paste0(pm_long$lab, " ", pm_long$ms, pm_long$eu), nrow = n_r, byrow = TRUE)
+    txt <- matrix(paste0(pm_long$lab, " ", pm_long$eu, pm_long$ms), nrow = n_r, byrow = TRUE)
     hlm <- matrix(as.character(pm_long$hl), nrow = n_r, byrow = TRUE)
     xl <- data.frame(Code = row_order, Name = unit_label(row_order), txt, check.names = FALSE, stringsAsFactors = FALSE)
     names(xl)[-(1:2)] <- c(paste0(years[-nYrs], "/", years[-1]), paste0(ptime_0, "/", ptime_t, " overall"))
-    openxlsx::writeData(wb, sh, paste0(dyn_title, ": convergence patterns \ &nbsp; ", indicaT, " \ &nbsp; ", aggregation,
-                                       " \ &nbsp; ", cap1(policy_target)), startRow = 1)
+    openxlsx::writeData(wb, sh, paste0(dyn_title, ": convergence patterns \u00b7 ", indicaT, " \u00b7 ", aggregation,
+                                       " \u00b7 ", cap1(policy_target)), startRow = 1)
     openxlsx::addStyle(wb, sh, openxlsx::createStyle(textDecoration = "bold", fontColour = "#1B3F72", fontSize = 12), rows = 1, cols = 1)
     openxlsx::writeData(wb, sh, xl, startRow = 3, headerStyle = hdr)
     body_rows <- 3 + seq_len(n_r)
@@ -1734,7 +1835,7 @@ if (out_dir_ok) {
     openxlsx::freezePane(wb, sh, firstActiveRow = 4, firstActiveCol = 3)
     leg_row <- max(body_rows) + 2
     openxlsx::writeData(wb, sh, data.frame(Legend = c(hl_names,
-      paste0("First arrow: ", unit_one, "; second arrow: ", aggregation, " average (\u2191 rising, \u2193 falling, \u2192 flat)"),
+      paste0("First arrow: ", aggregation, " average; second arrow: ", unit_one, " (\u2191 rising, \u2193 falling, \u2192 flat)"),
       "C = converging to the average, D = diverging, S = same gap (convergEU 59 patterns)")), startRow = leg_row, headerStyle = hdr)
     for (j in seq_along(hl_names)) openxlsx::addStyle(wb, sh, openxlsx::createStyle(fgFill = hl_fill[[names(hl_names)[j]]],
       fontColour = hl_text[[names(hl_names)[j]]]), rows = leg_row + j, cols = 1)
@@ -1744,12 +1845,15 @@ if (out_dir_ok) {
     writexl::write_xlsx(lapply(tables, as.data.frame), xlsx_file)
   }
 
-  map_plots <- if (exists("p_map0")) list(map_cluster_t0 = p_map0, map_cluster_tT = p_mapT, map_change = p_mapC) else list()
-  for (nm in names(map_plots)) {
-    ggplot2::ggsave(file.path(out_sub, paste0(stem, nm, ".png")), map_plots[[nm]],
+ map_plots <- if (exists("p_map0")) list(map_cluster_t0 = p_map0, map_cluster_tT = p_mapT, map_change = p_mapC) else list()
+ map_credit <- paste0("\u00a9 EuroGeographics for the administrative boundaries (GISCO, NUTS ", geo_year, ")")
+    for (nm in names(map_plots)) {
+    p_out <- map_plots[[nm]] + ggplot2::labs(caption = map_credit) +
+      ggplot2::theme(plot.caption = ggplot2::element_text(size = 6, colour = "#7a7772", hjust = 0))
+    ggplot2::ggsave(file.path(out_sub, paste0(stem, nm, ".png")), p_out,
                     width = 6, height = 6 * map_asp, dpi = 300, bg = "white")
     if (requireNamespace("svglite", quietly = TRUE)) {
-      ggplot2::ggsave(file.path(out_sub, paste0(stem, nm, ".svg")), map_plots[[nm]],
+      ggplot2::ggsave(file.path(out_sub, paste0(stem, nm, ".svg")), p_out,
                       width = 6, height = 6 * map_asp, bg = "white")
     }
   }

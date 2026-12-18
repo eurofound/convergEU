@@ -1,7 +1,7 @@
 quintile_ties <- function(x, n = 5, tie_rule = min) {
   g <- dplyr::ntile(x, n)
   ok <- !is.na(x)
-  g[ok] <- ave(g[ok], x[ok], FUN = tie_rule)   # tied values share one group
+  g[ok] <- stats::ave(g[ok], x[ok], FUN = tie_rule)   # tied values share one group
   g
 }
 
